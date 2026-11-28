@@ -110,6 +110,7 @@
     S.preds.forEach((r) => S.byCode.set(r.code, r));
     // 指数(日経平均・TOPIX・米国株・VIX・金利・為替)。チャートでは "@N225" のように @ を付けたコードで扱う
     S.indexPages = (await SRData.fs("index-pages").catch(() => ({ pages: [] })))?.pages || [];
+    S.ffwChanges = await fetch("data/events/ffw_changes.json", { cache: "no-cache" }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
     S.idxById = new Map(S.indexPages.map((p) => [p.id, p]));
     [S.catalog, S.inventory] = await Promise.all([SRData.fs("field-catalog").catch(() => ({})), SRData.fs("data-inventory").catch(() => ({}))]);
     SRData.fs("evidence").then((x) => { S.evidence = x; if (S.set.bottomTab === "profile") renderBottom(); }).catch(() => { S.evidence = null; });
@@ -136,6 +137,7 @@
       const known = (c) => S.byCode.has(c) || (c?.startsWith("@") && S.idxById.has(c.slice(1)));
       const code = arg && known(decodeURIComponent(arg)) ? decodeURIComponent(arg) : S.code || LS.get("stockrank-last", null) || (S.byCode.has("7203") ? "7203" : S.preds[0]?.code);
       if (code && code !== S.code) loadSymbol(code);
+      else if (S.chartDirty && S.cur) { S.chartDirty = false; renderChart(true); }
       if (!arg && code) history.replaceState(null, "", `#chart/${code}`);
     }
     if (v === "rank") renderRank();
@@ -235,6 +237,10 @@
       <section class="panel settings"><h3>信用残</h3>
         <div class="set-grid"><label>推定評価損益率の計算方法<select data-set="creditMethod">${opt([["fifo6m", "先入れ先出し+6か月期日(既定)"], ["avg", "移動平均法"]], S.set.creditMethod)}</select></label></div>
         <p class="foot">計算方法の違いは「使い方」を参照。ランキングの計算方法もここに合わせます。</p></section>
+      <section class="panel settings"><h3>浮動株比率(含み益保有者割合の計算に使う)</h3>
+        ${(() => { const f = LS.get("stockrank-ffw", null); return f ? `<p>読み込み済み: ${esc(f.asOf)} 時点・${fmt(f.n)}銘柄(${esc(f.file || "")}、${esc(String(f.loadedAt || "").slice(0, 16).replace("T", " "))} に読み込み)</p>` : '<p class="muted">まだ読み込んでいません。今は発行済株式数で回転を数えています。</p>'; })()}
+        <div class="set-actions"><label class="btn">JPX の浮動株比率の CSV を読み込む<input type="file" accept=".csv,text/csv" data-ffw-csv hidden></label>${LS.get("stockrank-ffw", null) ? '<button type="button" class="btn" data-ffw-clear>読み込んだ一覧を消す</button>' : ""}</div>
+        <p class="foot">JPX 総研の「浮動株比率」の一覧(ffwYYYYMMDD.csv)。転載禁止の資料なので GitHub には置かず、この端末のブラウザの中だけに保存します。浮動株 = 発行済株式数 × 浮動株比率。一覧の時点より後の変更(臨時見直しなど)は <code>data/events/ffw_changes.json</code> に書いたものを使います(今はキオクシアの 15% → 32.5%(10/30)→ 50%(11/30))。</p></section>
       ${settingsTrades()}
       <section class="panel settings"><h3>この端末に保存したもの</h3>
         <div class="set-actions">
@@ -247,6 +253,16 @@
         <p class="foot">データの配信元: ${esc(SRData.base || "—")} · データの時点: ${esc(String(S.dash?.asOf || "—"))}</p></section>`;
     $$("[data-set-theme]", body).forEach((b) => b.addEventListener("click", () => { setTheme(b.dataset.setTheme); renderSettings(); }));
     $$("[data-trade-add]", body).forEach((b) => b.addEventListener("click", () => openTradeModal({ code: "" })));
+    const ffwChanged = () => { if (S.cur) { S.cur.profit = undefined; renderSymCard(); S.chartDirty = true; } renderSettings(); };
+    $$("[data-ffw-csv]", body).forEach((inp) => inp.addEventListener("change", async () => {
+      const f = inp.files[0]; if (!f) return;
+      const buf = await f.arrayBuffer(); let text = new TextDecoder("utf-8", { fatal: false }).decode(buf);
+      if (!/浮動株|FFW/.test(text) || text.includes("\ufffd")) text = new TextDecoder("shift_jis").decode(buf);
+      const res = parseFfwCsv(text);
+      if (!res.n) { toast("浮動株比率の行が見つかりませんでした(JPX の ffwYYYYMMDD.csv を選んでください)"); return; }
+      LS.set("stockrank-ffw", { ...res, file: f.name, loadedAt: new Date().toISOString() }); toast(`浮動株比率 ${res.n}銘柄(${res.asOf} 時点)を読み込みました`); ffwChanged();
+    }));
+    $$("[data-ffw-clear]", body).forEach((b) => b.addEventListener("click", () => { LS.set("stockrank-ffw", null); toast("消しました"); ffwChanged(); }));
     $$("[data-trade-edit]", body).forEach((b) => b.addEventListener("click", () => openTradeModal(S.trades.find((t) => t.id === b.dataset.tradeEdit))));
     $$("[data-trade-csv]", body).forEach((inp) => inp.addEventListener("change", () => { if (inp.files[0]) importTradesCsv(inp.files[0]); }));
     $$("[data-trade-export]", body).forEach((b) => b.addEventListener("click", () => download("stockrank_trades.csv", SRTrades.toCsv(S.trades))));
@@ -329,10 +345,36 @@
     if (cur.profit !== undefined) return cur.profit;
     if (cur.isIndex) return (cur.profit = null);
     const rows = priceRowsForCredit(cur); const shares = num(cur.detail?.irbank?.security?.issued_shares);
-    const res = SRAna.profitHolders(rows, shares || 0);
+    // 浮動株 = 発行済株式数 × 浮動株比率(その日に使われていた値)。比率が分からなければ発行済株式数のまま
+    const ffw = ffwSteps(cur.code);
+    const at = (d) => { let v = null; for (const [from, x] of ffw) { if (from <= d) v = x; else break; } return v ?? ffw[0]?.[1] ?? null; };
+    const res = SRAna.profitHolders(rows, shares ? (r) => shares * (at(r.d) ?? 1) : 0);
     const warmDate = rows[res.warmEnd]?.d || "9999";
-    cur.profit = { byDate: new Map(rows.map((r, i) => [r.d, res.ratio[i]])), warmDate, last: res.ratio.at(-1), lastDate: rows.at(-1)?.d, shares: shares || null };
+    const ffwNow = ffw.length ? at(rows.at(-1)?.d || "9999") : null;
+    cur.profit = { byDate: new Map(rows.map((r, i) => [r.d, res.ratio[i]])), warmDate, last: res.ratio.at(-1), lastDate: rows.at(-1)?.d, shares: shares || null, ffw: ffwNow,
+      basis: !shares ? "株数が無いので直近120本の出来高で一回転" : ffwNow !== null ? `浮動株(発行済 × 浮動株比率 ${ffwNow})で回転を数える` : "発行済株式数で回転を数える(浮動株比率の一覧を設定で読み込むと浮動株で数える)" };
     return cur.profit;
+  }
+  // 浮動株比率の段階 [[使い始める日, 比率], ...]。ブラウザに読み込んだ JPX の一覧(その時点より前にも同じ値を使う)+ data/events/ffw_changes.json の変更
+  function ffwSteps(code) {
+    const base = LS.get("stockrank-ffw", null); const out = [];
+    if (base?.values?.[code] != null) out.push(["0000-00-00", Number(base.values[code])]);
+    (S.ffwChanges?.changes || []).filter((c) => c.code === code && num(c.ffw) !== null).forEach((c) => out.push([c.date, Number(c.ffw)]));
+    // 一覧の時点より前の変更(上場時の値など)は一覧の値より優先しない
+    const asOf = base?.asOf || ""; return out.filter(([d], i) => i === 0 || !base?.values?.[code] || d > asOf).sort((a, b) => (a[0] < b[0] ? -1 : 1));
+  }
+  // JPX の浮動株比率の CSV(ffwYYYYMMDD.csv、Shift_JIS)を読む。日付・銘柄名・英語名・コード・浮動株比率
+  function parseFfwCsv(text) {
+    const values = {}; let asOf = "";
+    text.split(/\r?\n/).forEach((line) => {
+      if (!/^\d{8},/.test(line)) return;
+      const cols = []; let cur = "", q = false;
+      for (const ch of line) { if (ch === '"') q = !q; else if (ch === "," && !q) { cols.push(cur); cur = ""; } else cur += ch; }
+      cols.push(cur);
+      const code = (cols[3] || "").trim(), v = Number(cols[4]);
+      if (/^[0-9A-Z]{4}$/.test(code) && Number.isFinite(v) && v >= 0 && v <= 1) { values[code] = v; asOf = `${cols[0].slice(0, 4)}-${cols[0].slice(4, 6)}-${cols[0].slice(6, 8)}`; }
+    });
+    return { asOf, values, n: Object.keys(values).length };
   }
   function computeEst(cur) {
     const all = mergeCredit(cur.detail?.credit, cur.archives);
@@ -997,6 +1039,7 @@
       <div><dt>信用倍率</dt><dd>${cr ? `${fmt(cr.ratio, 2)}倍` : "—"}</dd></div><div><dt>買残 / 売残</dt><dd>${cr ? `${oku(cr.buyAmount)} / ${oku(cr.sellAmount)}` : "—"}</dd></div>
       <div><dt>推定 買い方損益</dt><dd class="${cr ? cls(cr.buyPnl) : ""}">${cr ? pct(cr.buyPnl) : "—"}</dd></div><div><dt>推定 売り方損益</dt><dd class="${cr ? cls(cr.sellPnl) : ""}">${cr ? pct(cr.sellPnl) : "—"}</dd></div>
       <div title="日足と出来高から取得コストの分布を追い、今の株価より安く買った人の割合を推定(発行済株式数で回転を数える)"><dt>含み益保有者(推定)</dt><dd>${(() => { const pr = ensureProfit(cur); return pr && num(pr.last) !== null ? `${Math.round(pr.last * 100)}%` : "—"; })()}</dd></div><div><dt>&nbsp;</dt><dd><small>${(() => { const pr = ensureProfit(cur); return pr?.last >= 0.8 ? "大半が含み益(利食い売りが出やすい)" : pr?.last <= 0.2 ? "大半が含み損(戻り売りが出やすい)" : ""; })()}</small></dd></div></dl>
+      ${(() => { const pr = ensureProfit(cur); return pr ? `<p class="foot">含み益保有者: ${esc(pr.basis)}</p>` : ""; })()}
       <dl class="sc-kv"><div><dt>PER(会社予想)</dt><dd>${ratio(price, forecast?.eps) === null ? "—" : `${ratio(price, forecast.eps).toFixed(1)}倍`}</dd></div><div><dt>PBR(実績)</dt><dd>${ratio(price, bal?.bps) === null ? "—" : `${ratio(price, bal.bps).toFixed(2)}倍`}</dd></div>
       <div><dt>配当利回り</dt><dd>${dps !== null && price ? `${(dps / price * 100).toFixed(2)}%` : "—"}</dd></div><div><dt>1株配当</dt><dd>${dps === null ? "—" : `${fmtPrice(dps)}円${forecast ? "(予)" : ""}`}</dd></div>
       <div><dt>直近の通期</dt><dd>${lastA ? `${esc(lastA.period)} 営業益 ${mil(lastA.op)}` : "—"}</dd></div><div><dt>今期 会社予想 営業益</dt><dd>${forecast ? `${mil(forecast.op)}<small class="${cls(yoyOf(forecast.op, lastA?.op))}"> ${pct(yoyOf(forecast.op, lastA?.op))}</small>` : "—"}</dd></div>

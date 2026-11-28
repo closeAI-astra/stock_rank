@@ -254,7 +254,8 @@
   //   2. 毎日、回転率 t = 出来高 ÷ 発行済株式数 だけ古い保有が売られたとみなし、全ての帯を (1 − t) 倍に減らす
   //   3. その日の出来高 t を、その日の安値〜高値の帯に均等に積む(その日に買った人のコスト)
   //   4. 終値より下の帯にある分の割合 = 含み益の人の割合(終値の帯は半分と数える)
-  //   発行済株式数が無いときは、直近 window 本の出来高の合計を「全株数」の代わりにする(約 window 本で一回転)。
+  //   shares は株数か、足ごとの株数を返す関数(浮動株が時期で変わるとき)。0・無しのときは、直近 window 本の出来高の合計を
+  //   「全株数」の代わりにする(約 window 本で一回転)。
   //   最初は「初日の終値で全員が買った」と置くので、回転の累計が 1 を超えるまで(warmEnd より前)は参考値。
   function profitHolders(bars, shares, opts = {}) {
     const n = bars.length; const ratio = new Array(n).fill(null); const bins = opts.bins || 240; const win = opts.window || 120;
@@ -267,7 +268,8 @@
     for (let i = 0; i < n; i++) {
       const r = bars[i]; if (!(r.c > 0)) { ratio[i] = i ? ratio[i - 1] : null; continue; }
       const v = r.v > 0 ? r.v : 0; vq.push(v); volSum += v; if (vq.length > win) volSum -= vq.shift();
-      let t = i === 0 ? 1 : shares > 0 ? v / shares : volSum > 0 ? v / volSum : 0;
+      const sh = typeof shares === "function" ? shares(r, i) : shares;
+      let t = i === 0 ? 1 : sh > 0 ? v / sh : volSum > 0 ? v / volSum : 0;
       t = Math.min(1, Math.max(0, t));
       if (t > 0) {
         for (let j = 0; j < bins; j++) chips[j] *= 1 - t;

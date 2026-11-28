@@ -53,4 +53,6 @@ assert.strictEqual(upP.warmEnd, 100); // 1000 ÷ 100000 = 1% / 日 → 100 日�
 const flat = A.profitHolders(mk(() => 100), 100000); assert.ok(Math.abs(flat.ratio.at(-1) - 0.5) < 0.05);
 // 発行済株式数が無いときも動く(直近の出来高で一回転)
 assert.ok(A.profitHolders(mk((i) => 100 + i), 0).ratio.at(-1) > 0.9);
+// 株数を足ごとに変えられる(関数)。浮動株が半分なら一回転も半分の日数
+assert.strictEqual(A.profitHolders(mk((i) => 100 + i), () => 50000).warmEnd, 50);
 console.log("analytics tests: ok");
