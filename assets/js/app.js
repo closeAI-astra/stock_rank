@@ -272,6 +272,7 @@
       const k = el.dataset.set; S.set[k] = k === "scale" ? Number(el.value) : el.value; saveSettings(); afterSettings();
       if (k === "creditMethod" && S.cur && !S.cur.isIndex) computeEst(S.cur);
       if (k === "profitBase" && S.cur) { S.cur.profit = undefined; renderSymCard(); S.chartDirty = true; }
+      if (k === "profitBase") { rankMemo.clear(); if (S.rank) refreshRank(); }
       if (k === "creditMethod" && S.rank) { const m = $("#rankMethod"); if (m) m.value = el.value; refreshRank().then((ok) => { if (ok) { S.mmStocks = null; S.exStocks = null; } }); }
       toast("保存しました");
     }));
@@ -347,16 +348,27 @@
     if (cur.profit !== undefined) return cur.profit;
     if (cur.isIndex) return (cur.profit = null);
     const rows = priceRowsForCredit(cur); const shares = num(cur.detail?.irbank?.security?.issued_shares);
-    // 浮動株 = 発行済株式数 × 浮動株比率(その日に使われていた値)。比率が分からなければ発行済株式数のまま
-    const ffw = ffwSteps(cur.code);
-    const at = (d) => { let v = null; for (const [from, x] of ffw) { if (from <= d) v = x; else break; } return v ?? ffw[0]?.[1] ?? null; };
-    const useFloat = S.set.profitBase === "float" && ffw.length;
-    const res = SRAna.profitHolders(rows, shares ? (useFloat ? (r) => shares * (at(r.d) ?? 1) : shares) : 0);
+    const { arg, useFloat, at } = profitShares(cur.code, shares);
+    const res = SRAna.profitHolders(rows, arg);
     const warmDate = rows[res.warmEnd]?.d || "9999";
     const ffwNow = useFloat ? at(rows.at(-1)?.d || "9999") : null;
-    cur.profit = { byDate: new Map(rows.map((r, i) => [r.d, res.ratio[i]])), warmDate, last: res.ratio.at(-1), avg: res.avg.at(-1), lastDate: rows.at(-1)?.d, shares: shares || null, ffw: ffwNow,
+    cur.profit = { byDate: new Map(rows.map((r, i) => [r.d, res.ratio[i]])), dates: rows.map((r) => r.d), ratio: res.ratio, avgs: res.avg, warmDate, last: res.ratio.at(-1), avg: res.avg.at(-1), lastDate: rows.at(-1)?.d, shares: shares || null, ffw: ffwNow,
       basis: !shares ? "株数が無いので直近120本の出来高で一回転" : ffwNow !== null ? `浮動株(発行済 × 浮動株比率 ${ffwNow})で回転を数える` : "moomoo の建玉分布に合わせた計算(発行済株式数・出来高の半分を入れ替わりと数える・直近約150日)" };
     return cur.profit;
+  }
+  // 回転を数える株数: 発行済株式数(既定)か、設定で選んだときは浮動株 = 発行済株式数 × 浮動株比率(その日に使われていた値)
+  function profitShares(code, shares) {
+    const ffw = ffwSteps(code);
+    const at = (d) => { let v = null; for (const [from, x] of ffw) { if (from <= d) v = x; else break; } return v ?? ffw[0]?.[1] ?? null; };
+    const useFloat = S.set.profitBase === "float" && ffw.length > 0;
+    return { arg: shares ? (useFloat ? (r) => shares * (at(r.d) ?? 1) : shares) : 0, useFloat, at };
+  }
+  // 含み益保有者割合と平均取得価格の、その日(無ければその日以前の直近)の値
+  function profitAt(pr, date) {
+    if (!pr?.dates?.length) return { ratio: null, avg: null };
+    let lo = 0, hi = pr.dates.length - 1, k = -1;
+    while (lo <= hi) { const m = (lo + hi) >> 1; if (pr.dates[m] <= date) { k = m; lo = m + 1; } else hi = m - 1; }
+    return k < 0 ? { ratio: null, avg: null } : { ratio: pr.ratio[k], avg: pr.avgs[k] };
   }
   // 浮動株比率の段階 [[使い始める日, 比率], ...]。ブラウザに読み込んだ JPX の一覧(その時点より前にも同じ値を使う)+ data/events/ffw_changes.json の変更
   function ffwSteps(code) {
@@ -1221,16 +1233,19 @@
       ${card("推定 買い方評価損益率", pct(last.buyPnl), `推定平均取得単価 ${fmtPrice(last.buyAvgPrice === null ? null : last.buyAvgPrice * last.priceFactor)}円`, cls(last.buyPnl))}
       ${card("推定 売り方評価損益率", pct(last.sellPnl), `推定平均売り単価 ${fmtPrice(last.sellAvgPrice === null ? null : last.sellAvgPrice * last.priceFactor)}円`, cls(last.sellPnl))}
       ${card("買残 ÷ 20日平均出来高", `${fmt(last.buyDays, 1)}<small>日分</small>`, `売残 ${fmt(last.sellDays, 1)}日分`)}
+      ${(() => { const pr = ensureProfit(cur); if (!pr || num(pr.last) === null) return ""; const px = cur.daily.at(-1)?.c; const gap = px && pr.avg ? px / pr.avg - 1 : null;
+        return card("含み益保有者割合(推定)", `${(pr.last * 100).toFixed(1)}<small>%</small>`, `株主全体の平均取得価格 ${fmtPrice(pr.avg)}円(現在値 ${pct(gap)})· ${esc(pr.lastDate || "")}`, pr.last >= 0.5 ? "up" : "down"); })()}
     </div>`;
     const methods = seg([["fifo6m", "先入れ先出し+6か月期日"], ["avg", "移動平均法"]], est.method, "method");
     const sources = [...new Set(rows.map((r) => r.source).filter(Boolean))];
-    const table = `<div class="table-wrap tall"><table class="grid"><thead><tr><th>申込日</th><th>終値</th><th>売残(株)</th><th>前回比</th><th>買残(株)</th><th>前回比</th><th>信用倍率</th><th>売残金額</th><th>買残金額</th><th>買−売 金額</th><th>推定 買い方<br>評価損益率</th><th>推定 売り方<br>評価損益率</th><th>買い方<br>推定取得単価</th><th>買残/出来高</th><th>出典</th></tr></thead><tbody>${[...rows, ...(cur.errata || []).map((r) => ({ ...r, errata: CREDIT_ERRATA[r.date] }))].sort((a, b) => (a.date < b.date ? 1 : -1)).map((r) => r.errata ? `<tr class="errata"><th>${esc(r.date)}</th><td>—</td><td>${fmt(r.sell)}</td><td>—</td><td>${fmt(r.buy)}</td><td>—</td><td>${fmt(r.ratio, 2)}</td><td colspan="7" class="left">⚠ ${esc(r.errata)}</td><td><small>${esc(r.source || "")}</small></td></tr>` : `<tr class="${r.warmup ? "warm" : ""}"><th>${esc(r.date)}</th><td>${fmtPrice(r.closeRaw)}</td><td>${fmt(r.sell)}</td><td>${diffCell(r.sellChg)}</td><td>${fmt(r.buy)}</td><td>${diffCell(r.buyChg)}</td><td>${fmt(r.ratio, 2)}</td><td>${oku(r.sellAmount)}</td><td>${oku(r.buyAmount)}</td><td class="${cls(r.netAmount)}">${oku(r.netAmount)}</td><td class="${cls(r.buyPnl)}">${pct(r.buyPnl)}</td><td class="${cls(r.sellPnl)}">${pct(r.sellPnl)}</td><td>${fmtPrice(r.buyAvgPrice === null ? null : r.buyAvgPrice * r.priceFactor)}</td><td>${fmt(r.buyDays, 1)}日</td><td><small>${esc(r.source || "")}</small></td></tr>`).join("")}</tbody></table></div>`;
+    const table = `<div class="table-wrap tall"><table class="grid"><thead><tr><th>申込日</th><th>終値</th><th>売残(株)</th><th>前回比</th><th>買残(株)</th><th>前回比</th><th>信用倍率</th><th>売残金額</th><th>買残金額</th><th>買−売 金額</th><th>推定 買い方<br>評価損益率</th><th>推定 売り方<br>評価損益率</th><th title="その申込日の、株主全体のうち含み益の人の割合(推定)">含み益<br>保有者</th><th>買い方<br>推定取得単価</th><th title="株主全体の平均取得価格(推定)">平均<br>取得価格</th><th>買残/出来高</th><th>出典</th></tr></thead><tbody>${(() => { cur._pr = ensureProfit(cur); return ""; })()}${[...rows, ...(cur.errata || []).map((r) => ({ ...r, errata: CREDIT_ERRATA[r.date] }))].sort((a, b) => (a.date < b.date ? 1 : -1)).map((r) => r.errata ? `<tr class="errata"><th>${esc(r.date)}</th><td>—</td><td>${fmt(r.sell)}</td><td>—</td><td>${fmt(r.buy)}</td><td>—</td><td>${fmt(r.ratio, 2)}</td><td colspan="9" class="left">⚠ ${esc(r.errata)}</td><td><small>${esc(r.source || "")}</small></td></tr>` : `<tr class="${r.warmup ? "warm" : ""}"><th>${esc(r.date)}</th><td>${fmtPrice(r.closeRaw)}</td><td>${fmt(r.sell)}</td><td>${diffCell(r.sellChg)}</td><td>${fmt(r.buy)}</td><td>${diffCell(r.buyChg)}</td><td>${fmt(r.ratio, 2)}</td><td>${oku(r.sellAmount)}</td><td>${oku(r.buyAmount)}</td><td class="${cls(r.netAmount)}">${oku(r.netAmount)}</td><td class="${cls(r.buyPnl)}">${pct(r.buyPnl)}</td><td class="${cls(r.sellPnl)}">${pct(r.sellPnl)}</td><td>${(() => { const v = profitAt(cur._pr, r.date).ratio; return num(v) === null ? "—" : `${(v * 100).toFixed(1)}%`; })()}</td><td>${fmtPrice(r.buyAvgPrice === null ? null : r.buyAvgPrice * r.priceFactor)}</td><td>${fmtPrice(profitAt(cur._pr, r.date).avg)}</td><td>${fmt(r.buyDays, 1)}日</td><td><small>${esc(r.source || "")}</small></td></tr>`).join("")}</tbody></table></div>`;
     return `${cards}${creditExpiry(cur)}<div class="row-head"><h3>信用残の全履歴(${rows.length}回)</h3>${methods}<button type="button" class="btn" data-csv>CSV で保存</button></div>${table}
       <p class="foot">金額 = 残高 × 申込日の終値(実際の株価。分割前は分割前の株価)。推定評価損益率は残高の増減と期間 VWAP から取得コストを追った推定値で、薄い行は履歴の最初の半年(推定が不安定)。${est.unadjusted ? "この銘柄の信用残は株式分割で未調整と判定したので、分割比率で揃えて計算しています。" : ""}出典: ${esc(sources.join(" / "))}(〜2026-09 は週次、2026-09-25 申込分から JPX の日次)。${(cur.errata || []).length ? ` ⚠ の行は ${esc(cur.errata.map((r) => r.date).join("・"))} の公表ミスで、前回比・金額・評価損益率の計算から外しています。` : ""}</p>`;
   }
   function creditCsv(cur) {
-    const head = ["申込日", "終値", "売残", "売残前回比", "買残", "買残前回比", "信用倍率", "売残金額(円)", "買残金額(円)", "推定買い方評価損益率", "推定売り方評価損益率", "買い方推定取得単価", "買残/20日出来高", "出典", "推定方法"];
-    const lines = [csvLine(head), ...cur.est.rows.map((r) => csvLine([r.date, r.closeRaw, r.sell, r.sellChg, r.buy, r.buyChg, r.ratio?.toFixed(4), Math.round(r.sellAmount ?? 0), Math.round(r.buyAmount ?? 0), r.buyPnl?.toFixed(5), r.sellPnl?.toFixed(5), r.buyAvgPrice === null ? "" : (r.buyAvgPrice * r.priceFactor).toFixed(2), r.buyDays?.toFixed(2), r.source, cur.est.method]))];
+    const head = ["申込日", "終値", "売残", "売残前回比", "買残", "買残前回比", "信用倍率", "売残金額(円)", "買残金額(円)", "推定買い方評価損益率", "推定売り方評価損益率", "含み益保有者割合(推定)", "買い方推定取得単価", "平均取得価格(株主全体・推定)", "買残/20日出来高", "出典", "推定方法"];
+    const pr = ensureProfit(cur);
+    const lines = [csvLine(head), ...cur.est.rows.map((r) => csvLine([r.date, r.closeRaw, r.sell, r.sellChg, r.buy, r.buyChg, r.ratio?.toFixed(4), Math.round(r.sellAmount ?? 0), Math.round(r.buyAmount ?? 0), r.buyPnl?.toFixed(5), r.sellPnl?.toFixed(5), profitAt(pr, r.date).ratio?.toFixed(4) ?? "", r.buyAvgPrice === null ? "" : (r.buyAvgPrice * r.priceFactor).toFixed(2), profitAt(pr, r.date).avg?.toFixed(1) ?? "", r.buyDays?.toFixed(2), r.source, cur.est.method]))];
     download(`${cur.code}_credit.csv`, lines.join("\n"));
   }
 
@@ -1832,10 +1847,12 @@
       const fifo = est.method === "fifo6m" || !rows.length ? est : SRCredit.estimateCredit(dropErrata(d.credit), c.prices, c.splits, { method: "fifo6m" });
       const exp = fifo.rows?.length ? expiryWithin(fifo, price, 91) : null;
       const sens = daily.length > 120 ? SRAna.sensitivity(daily, factors, 250, { roll: false, windows: [250] }) : null;
+      const ph = c?.prices?.length > 30 ? SRAna.profitHolders(c.prices.slice(-180), profitShares(p.code, d?.shares).arg, { lookback: 0 }) : null;
       return {
         code: p.code, name: p.name, industry: p.industry, close: price, chg: num(p.change1d), rank: p.rank,
         ratio: last?.ratio ?? null, buy: last?.buy ?? null, sell: last?.sell ?? null, buyAmount: last?.buyAmount ?? null, sellAmount: last?.sellAmount ?? null,
         buyPnl: last?.buyPnl ?? null, sellPnl: last?.sellPnl ?? null, warmup: last?.warmup ?? true, date: last?.date ?? null,
+        profit: ph?.ratio.at(-1) ?? null, profitGap: ph?.avg.at(-1) && price ? price / ph.avg.at(-1) - 1 : null,
         buy4w: SRCredit.changeOver(rows, "buy", 4), sell4w: SRCredit.changeOver(rows, "sell", 4), buyDays: last?.buyDays ?? null,
         mcap: d?.shares && price ? d.shares * price : null, buyToMcap: d?.shares && last?.buy ? last.buy * (last.splitFactor || 1) / d.shares : null, rows, shares: d?.shares || null,
         rs: SRAna.rsScore(daily), exp3m: exp?.buy.share ?? null, exp3mAmount: exp?.buy.amount ?? null, fx: sens?.main?.fx.b ?? null, beta: sens?.main?.beta.b ?? null,
@@ -1884,6 +1901,8 @@
     ["buyAmount", "買残金額", (x) => oku(x.buyAmount)], ["sellAmount", "売残金額", (x) => oku(x.sellAmount)],
     ["buyPnl", "推定 買い方<br>評価損益率", (x) => (x.warmup && $("#rankNoWarm").checked ? '<span class="muted">—</span>' : pctCell(x.buyPnl))],
     ["sellPnl", "推定 売り方<br>評価損益率", (x) => (x.warmup && $("#rankNoWarm").checked ? '<span class="muted">—</span>' : pctCell(x.sellPnl))],
+    ["profit", "含み益<br>保有者(推定)", (x) => (x.profit === null ? "—" : `${(x.profit * 100).toFixed(1)}%`)],
+    ["profitGap", "株主の平均<br>取得価格比", (x) => pctCell(x.profitGap)],
     ["buy4w", "買残 4週", (x) => pctCell(x.buy4w, 0)], ["sell4w", "売残 4週", (x) => pctCell(x.sell4w, 0)],
     ["buyDays", "買残/出来高", (x) => (x.buyDays === null ? "—" : `${fmt(x.buyDays, 1)}日`)], ["buyToMcap", "買残/発行株", (x) => (x.buyToMcap === null ? "—" : `${(x.buyToMcap * 100).toFixed(2)}%`)],
     ["mcap", "時価総額", (x) => oku(x.mcap)],
