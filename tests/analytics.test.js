@@ -44,15 +44,17 @@ const sch = C.expirySchedule(est.buyLots, 12, "2026-02-06", "month", "2026-01-02
 assert.strictEqual(sch.length, 1); assert.strictEqual(sch[0].key, "2026-08"); assert.strictEqual(sch[0].shares, 200);
 // 含み益保有者割合: 上がり続ければ 1 に近づき、下がり続ければ 0 に近づく。回転の累計が 1 を超えた日が warmEnd
 const mk = (f) => Array.from({ length: 300 }, (_, i) => { const c = f(i); return { d: `d${i}`, o: c, h: c * 1.005, l: c * 0.995, c, v: 1000 }; });
-const upP = A.profitHolders(mk((i) => 100 * Math.exp(i * 0.005)), 100000);
+const old = { k: 1, shape: "uni", lookback: 0 }; // 係数・形・開始を固定した素の形
+const upP = A.profitHolders(mk((i) => 100 * Math.exp(i * 0.005)), 100000, old);
 assert.ok(upP.ratio.at(-1) > 0.9, `up ${upP.ratio.at(-1)}`);
-const dnP = A.profitHolders(mk((i) => 100 * Math.exp(-i * 0.005)), 100000);
-assert.ok(dnP.ratio.at(-1) < 0.1, `down ${dnP.ratio.at(-1)}`);
+assert.ok(A.profitHolders(mk((i) => 100 * Math.exp(-i * 0.005)), 100000, old).ratio.at(-1) < 0.1);
 assert.strictEqual(upP.warmEnd, 100); // 1000 ÷ 100000 = 1% / 日 → 100 日で一回転
-// 横ばいなら半分前後
+assert.strictEqual(A.profitHolders(mk((i) => 100 + i), 100000).warmEnd, 200); // 既定の係数 0.5 なら半分の速さ
 const flat = A.profitHolders(mk(() => 100), 100000); assert.ok(Math.abs(flat.ratio.at(-1) - 0.5) < 0.05);
-// 発行済株式数が無いときも動く(直近の出来高で一回転)
-assert.ok(A.profitHolders(mk((i) => 100 + i), 0).ratio.at(-1) > 0.9);
-// 株数を足ごとに変えられる(関数)。浮動株が半分なら一回転も半分の日数
-assert.strictEqual(A.profitHolders(mk((i) => 100 + i), () => 50000).warmEnd, 50);
+assert.ok(Math.abs(flat.avg.at(-1) - 100) < 1); // 平均取得価格 ≒ 横ばいの価格
+assert.ok(A.profitHolders(mk((i) => 100 + i), 0).ratio.at(-1) > 0.9); // 株数なし
+assert.strictEqual(A.profitHolders(mk((i) => 100 + i), () => 50000, old).warmEnd, 50); // 株数を関数で
+// lookback: 150 本より前の大きな下落は数えない(どの日も値が出る)
+const lb = A.profitHolders(mk((i) => (i < 100 ? 1000 : 100 + (i - 100) * 0.1)), 100000);
+assert.ok(lb.ratio.every((x) => x !== null) && lb.ratio.at(-1) > 0.5, `lookback ${lb.ratio.at(-1)}`);
 console.log("analytics tests: ok");

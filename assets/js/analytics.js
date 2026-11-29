@@ -249,39 +249,58 @@
   }
 
 
-  // 含み益保有者割合(推定)。株の「取得コストの分布」を日足から追いかける(チップ分布・コスト分布と呼ばれる方法の簡易版):
+  // 含み益保有者割合(推定)。株の「取得コストの分布」(moomoo の「建玉分布」・チップ分布と同じ考え方)を日足から追う:
   //   1. 価格を対数で bins 個の帯に分ける
-  //   2. 毎日、回転率 t = 出来高 ÷ 発行済株式数 だけ古い保有が売られたとみなし、全ての帯を (1 − t) 倍に減らす
-  //   3. その日の出来高 t を、その日の安値〜高値の帯に均等に積む(その日に買った人のコスト)
-  //   4. 終値より下の帯にある分の割合 = 含み益の人の割合(終値の帯は半分と数える)
-  //   shares は株数か、足ごとの株数を返す関数(浮動株が時期で変わるとき)。0・無しのときは、直近 window 本の出来高の合計を
-  //   「全株数」の代わりにする(約 window 本で一回転)。
-  //   最初は「初日の終値で全員が買った」と置くので、回転の累計が 1 を超えるまで(warmEnd より前)は参考値。
+  //   2. 毎日、回転率 t = k × 出来高 ÷ 株数 だけ古い保有が売られたとみなし、全ての帯を (1 − t) 倍に減らす
+  //      (k < 1 は、同じ日のうちの買って売っての往復は保有者の入れ替わりにならない分を割り引く係数)
+  //   3. その日の新しいコスト t を、その日の安値〜高値の帯に配る(shape: "tri" は (高+安+終)/3 を頂点にした三角形、"uni" は均等)
+  //   4. 終値より下の帯にある分の割合 = 含み益の人の割合(終値の帯は半分と数える)。平均 = 分布の重心 = 平均取得価格
+  //   lookback > 0 なら各日の約 lookback〜lookback+block 本前から数え始める(block 本ごとに計算し直す)。0 なら最初の足から。
+  //   2026-11-29: moomoo のキオクシアの建玉分布(9/30〜11/27 の38営業日)に合わせて k=0.5・三角形・lookback=150 を既定にした
+  //   (含み益のずれ 1.6pt・平均約定価格のずれ 0.6%)。
+  //   shares は株数か、足ごとの株数を返す関数。0・無しのときは、直近 window 本の出来高の合計を株数の代わりにする。
+  //   最初は「初日の値幅で全員が買った」と置くので、回転の累計が 1 を超えるまで(warmEnd より前)は参考値。
   function profitHolders(bars, shares, opts = {}) {
-    const n = bars.length; const ratio = new Array(n).fill(null); const bins = opts.bins || 240; const win = opts.window || 120;
+    const n = bars.length; const ratio = new Array(n).fill(null), avg = new Array(n).fill(null);
+    const bins = opts.bins || 400, win = opts.window || 120, k = opts.k ?? 0.5, tri = (opts.shape || "tri") === "tri";
+    const L = opts.lookback ?? 150, block = opts.block || 30;
     let lo = Infinity, hi = -Infinity;
     bars.forEach((r) => { const l = r.l > 0 ? r.l : r.c, h = r.h > 0 ? r.h : r.c; if (l > 0) lo = Math.min(lo, l); if (h > 0) hi = Math.max(hi, h); });
-    if (!(lo > 0) || !(hi > lo)) return { ratio, warmEnd: n };
-    const L0 = Math.log(lo), step = (Math.log(hi) - L0) / bins || 1;
+    if (!(lo > 0) || !(hi > lo)) return { ratio, avg, warmEnd: n };
+    lo *= 0.98; hi *= 1.02;
+    const L0 = Math.log(lo), step = (Math.log(hi) - L0) / bins;
     const idx = (p) => Math.min(bins - 1, Math.max(0, Math.floor((Math.log(p) - L0) / step)));
-    const chips = new Float64Array(bins); let cum = 0, warmEnd = null, volSum = 0; const vq = [];
-    for (let i = 0; i < n; i++) {
-      const r = bars[i]; if (!(r.c > 0)) { ratio[i] = i ? ratio[i - 1] : null; continue; }
-      const v = r.v > 0 ? r.v : 0; vq.push(v); volSum += v; if (vq.length > win) volSum -= vq.shift();
-      const sh = typeof shares === "function" ? shares(r, i) : shares;
-      let t = i === 0 ? 1 : sh > 0 ? v / sh : volSum > 0 ? v / volSum : 0;
-      t = Math.min(1, Math.max(0, t));
-      if (t > 0) {
-        for (let j = 0; j < bins; j++) chips[j] *= 1 - t;
-        const a = idx(r.l > 0 ? r.l : r.c), b = idx(r.h > 0 ? r.h : r.c); const w = t / (b - a + 1);
-        for (let j = a; j <= b; j++) chips[j] += w;
+    const center = Array.from({ length: bins }, (_, j) => Math.exp(L0 + (j + 0.5) * step));
+    const chips = new Float64Array(bins);
+    const turn = (i, vq, vs) => { const r = bars[i]; const v = r.v > 0 ? r.v : 0; const sh = typeof shares === "function" ? shares(r, i) : shares; return Math.min(1, Math.max(0, sh > 0 ? k * v / sh : vs > 0 ? v / vs : 0)); };
+    const run = (from, to, recFrom) => {
+      chips.fill(0); const vq = []; let vs = 0;
+      for (let i = from; i <= to; i++) {
+        const r = bars[i]; if (!(r.c > 0)) continue;
+        const v = r.v > 0 ? r.v : 0; vq.push(v); vs += v; if (vq.length > win) vs -= vq.shift();
+        const t = i === from ? 1 : turn(i, vq, vs);
+        if (t > 0) {
+          if (t < 1) { for (let j = 0; j < bins; j++) chips[j] *= 1 - t; } else chips.fill(0);
+          const h = r.h > 0 ? r.h : r.c, l = r.l > 0 ? r.l : r.c; const a = idx(l), b = idx(h);
+          if (b === a) chips[a] += t;
+          else {
+            const m = tri ? idx((h + l + r.c) / 3) : -1; const half = Math.max(m - a, b - m) + 1; let sum = 0;
+            for (let j = a; j <= b; j++) sum += tri ? Math.max(0, 1 - Math.abs(j - m) / half) : 1;
+            for (let j = a; j <= b; j++) chips[j] += t * (tri ? Math.max(0, 1 - Math.abs(j - m) / half) : 1) / sum;
+          }
+        }
+        if (i < recFrom) continue;
+        const kc = idx(r.c); let below = 0, total = 0, w = 0;
+        for (let j = 0; j < bins; j++) { const x = chips[j]; total += x; w += x * center[j]; if (j < kc) below += x; else if (j === kc) below += x / 2; }
+        ratio[i] = total > 0 ? below / total : null; avg[i] = total > 0 ? w / total : null;
       }
-      if (i > 0) cum += t; if (warmEnd === null && cum >= 1) warmEnd = i;
-      const k = idx(r.c); let below = 0, total = 0;
-      for (let j = 0; j < bins; j++) { total += chips[j]; if (j < k) below += chips[j]; else if (j === k) below += chips[j] / 2; }
-      ratio[i] = total > 0 ? below / total : null;
-    }
-    return { ratio, warmEnd: warmEnd ?? n };
+    };
+    if (!L) run(0, n - 1, 0);
+    else for (let s = 0; s < n; s += block) run(Math.max(0, s - L), Math.min(n - 1, s + block - 1), s);
+    // 慣らし: 最初の足からの回転の累計が 1 を超えるまで
+    let cum = 0, warmEnd = n; const vq = []; let vs = 0;
+    for (let i = 1; i < n; i++) { const v = bars[i].v > 0 ? bars[i].v : 0; vq.push(v); vs += v; if (vq.length > win) vs -= vq.shift(); cum += turn(i, vq, vs); if (cum >= 1) { warmEnd = i; break; } }
+    return { ratio, avg, warmEnd };
   }
   const api = { anchoredVwap, volumeProfile, progressTable, PROGRESS_KEYS, valuationBand, ols, sensitivity, retOver, rsScore, riskStats, breadthSeries, qualityTable, exDividendEvents, profitHolders };
   if (typeof module !== "undefined" && module.exports) module.exports = api; else root.SRAna = api;
