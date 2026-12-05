@@ -130,7 +130,17 @@
   async function getEnc(url) {
     const r = await fetchWithTimeout(url);
     if (!r.ok) { const e = new Error(`取得失敗 ${url} (${r.status})`); e.status = r.status; throw e; }
-    return JSON.parse(new TextDecoder().decode(await decryptBytes(await r.arrayBuffer())));
+    return parseLoose(new TextDecoder().decode(await decryptBytes(await r.arrayBuffer())));
+  }
+  // Python の json.dumps は NaN・Infinity をそのまま書くことがあり、JSON.parse ではファイル全体が読めなくなる
+  // (2026-12-05: market.json の options.chains の spot が NaN で、信用倍率の予想などが出なかった)。
+  // 失敗したときだけ、値の位置にある NaN・Infinity を null にして読み直す(文字列の中は変えない)
+  function parseLoose(text) {
+    try { return JSON.parse(text); } catch (e) {
+      const fixed = text.replace(/("(?:[^"\\]|\\.)*")|-?\b(?:NaN|Infinity)\b/g, (m, str) => (str ? str : "null"));
+      if (fixed === text) throw e;
+      return JSON.parse(fixed);
+    }
   }
   // 同じ URL の同時取得は1本にまとめる。失敗は保存しない
   function cached(url) {
@@ -206,5 +216,5 @@
     return out;
   }
 
-  root.SRData = { loadMeta, tryStoredKeys, unlock, forget, fs, own, chartDoc, detailDoc, decodeChart, adjustVolume, allChunks, get base() { return state.base; }, get meta() { return state.meta; } };
+  root.SRData = { parseLoose, loadMeta, tryStoredKeys, unlock, forget, fs, own, chartDoc, detailDoc, decodeChart, adjustVolume, allChunks, get base() { return state.base; }, get meta() { return state.meta; } };
 })(window);
