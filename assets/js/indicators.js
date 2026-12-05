@@ -72,6 +72,49 @@
     while (k < n) { t.setUTCDate(t.getUTCDate() + 1); const wd = t.getUTCDay(); if (wd !== 0 && wd !== 6) k++; }
     return t.toISOString().slice(0, 10);
   }
-  const api = { aggregate, heikinAshi, sma, ema, bollinger, rsi, macd, stochastic, ichimoku, addBusinessDays, weekKey };
+  // ---------- 1本の系列(終値だけ)に使うインジケーター(市場の指標の NT倍率・VIX・信用倍率など) ----------
+  // 標準偏差(母集団。ボリンジャーと同じ)
+  function rollSd(values, n, mid) {
+    return values.map((_, i) => { if (mid[i] === null) return null; let s = 0; for (let j = i - n + 1; j <= i; j++) s += (values[j] - mid[i]) ** 2; return Math.sqrt(s / n); });
+  }
+  // RCI(順位相関指数): 直近 n 本で「日付の順位(新しいほど1)」と「値の順位(高いほど1。同じ値は平均順位)」のスピアマンの順位相関 × 100
+  function rci(values, n = 9) {
+    const out = Array(values.length).fill(null);
+    for (let i = n - 1; i < values.length; i++) {
+      const w = values.slice(i - n + 1, i + 1); if (!w.every(isNum)) continue;
+      let d2 = 0;
+      for (let a = 0; a < n; a++) {
+        const dateRank = n - a; // a=n-1(最新)が 1
+        let higher = 0, same = 0; for (let b = 0; b < n; b++) { if (w[b] > w[a]) higher++; else if (w[b] === w[a]) same++; }
+        const priceRank = higher + (same + 1) / 2;
+        d2 += (dateRank - priceRank) ** 2;
+      }
+      out[i] = (1 - (6 * d2) / (n * (n * n - 1))) * 100;
+    }
+    return out;
+  }
+  // 値に 0 以下があると比(%)が意味を持たないので差にする(日経VI−VIX・z値など)
+  const allPos = (values) => values.every((v) => !isNum(v) || v > 0);
+  // kind と params から線を計算する。values は古い順の値(null 可)
+  //   返り値 { lines: [{ key, name, values, hist? }], levels: [基準線], osc: 別の段に置くか }
+  function study(kind, values, params = []) {
+    const p = (i, d) => (isNum(params[i]) && params[i] > 0 ? params[i] : d);
+    const pos = allPos(values);
+    if (kind === "sma") { const n = p(0, 25); return { lines: [{ key: "sma", name: `SMA${n}`, values: sma(values, n) }], levels: [], osc: false }; }
+    if (kind === "ema") { const n = p(0, 20); return { lines: [{ key: "ema", name: `EMA${n}`, values: ema(values, n) }], levels: [], osc: false }; }
+    if (kind === "bb") {
+      const n = p(0, 20), k = p(1, 2); const mid = sma(values, n); const sd = rollSd(values, n, mid);
+      return { lines: [{ key: "up", name: "+σ", values: mid.map((m, i) => (m === null ? null : m + k * sd[i])) }, { key: "mid", name: "中心", values: mid }, { key: "lo", name: "−σ", values: mid.map((m, i) => (m === null ? null : m - k * sd[i])) }], levels: [], osc: false };
+    }
+    if (kind === "macd") { const m = macd(values, p(0, 12), p(1, 26), p(2, 9)); return { lines: [{ key: "hist", name: "H", values: m.hist, hist: true }, { key: "macd", name: "MACD", values: m.line }, { key: "signal", name: "Sig", values: m.signal }], levels: [0], osc: true }; }
+    if (kind === "rsi") return { lines: [{ key: "rsi", name: "RSI", values: rsi(values, p(0, 14)) }], levels: [30, 50, 70], osc: true };
+    if (kind === "stoch") { const st = stochastic(values.map((v) => ({ h: v, l: v, c: v })), p(0, 14), p(1, 3)); return { lines: [{ key: "k", name: "%K", values: st.k }, { key: "d", name: "%D", values: st.d }], levels: [20, 80], osc: true }; }
+    if (kind === "rci") return { lines: [{ key: "rci", name: "RCI", values: rci(values, p(0, 9)) }], levels: [-80, 0, 80], osc: true };
+    if (kind === "dev") { const n = p(0, 25); const m = sma(values, n); return { lines: [{ key: "dev", name: pos ? "乖離率%" : "乖離", values: values.map((v, i) => (m[i] === null || !isNum(v) ? null : pos ? (v / m[i] - 1) * 100 : v - m[i])) }], levels: [0], osc: true }; }
+    if (kind === "roc") { const n = p(0, 20); return { lines: [{ key: "roc", name: pos ? "変化率%" : "変化", values: values.map((v, i) => { const b = values[i - n]; return i < n || !isNum(v) || !isNum(b) ? null : pos ? (v / b - 1) * 100 : v - b; }) }], levels: [0], osc: true }; }
+    if (kind === "z") { const n = p(0, 250); const m = sma(values, n); const sd = rollSd(values, n, m); return { lines: [{ key: "z", name: "z", values: values.map((v, i) => (m[i] === null || !sd[i] ? null : (v - m[i]) / sd[i])) }], levels: [-2, 0, 2], osc: true }; }
+    return null;
+  }
+  const api = { aggregate, heikinAshi, sma, ema, bollinger, rsi, macd, stochastic, ichimoku, addBusinessDays, weekKey, rci, study };
   if (typeof module !== "undefined" && module.exports) module.exports = api; else root.SRInd = api;
 })(typeof window !== "undefined" ? window : globalThis);

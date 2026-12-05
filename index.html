@@ -10,7 +10,7 @@
   <meta name="referrer" content="no-referrer">
   <title>Stock Rank</title>
   <link rel="icon" type="image/png" href="assets/future-sight-logo.png">
-  <link rel="stylesheet" href="assets/css/app.css?v=46adedb754">
+  <link rel="stylesheet" href="assets/css/app.css?v=8e30336731">
   <script src="assets/js/preload.js?v=06519fa1e5"></script>
 </head>
 <body>
@@ -218,6 +218,10 @@
     <input id="miModalInput" type="search" placeholder="指標名(例: 日経VI / VIX / NT / 信用 / SOX / 空売り)" autocomplete="off">
     <div class="modal-filters seg" id="miModalKinds" role="group"></div>
     <div id="miModalList" class="modal-list"></div></div></div>
+  <div class="modal" id="miStModal" hidden><div class="modal-box" role="dialog" aria-label="インジケーターを追加"><header><b>インジケーター</b><button type="button" class="tv-ibtn" data-close>✕</button></header>
+    <label class="mi-st-target">対象の指標 <select id="miStTarget"></select><small>選んだ指標の足(日・週・月)から計算します</small></label>
+    <input id="miStInput" type="search" placeholder="名前で絞り込み(例: MACD / RSI / 移動平均 / RCI)" autocomplete="off">
+    <div id="miStList" class="modal-list"></div></div></div>
   <div class="modal" id="tradeModal" hidden><div class="modal-box trade-box" role="dialog" aria-label="売買を記録"><header><b id="tradeModalTitle">売買を記録</b><button type="button" class="tv-ibtn" data-close>✕</button></header>
     <form id="tradeForm" class="trade-form">
       <div class="seg trade-side"><label><input type="radio" name="side" value="buy" checked><span>買い</span></label><label><input type="radio" name="side" value="sell"><span>売り</span></label></div>
@@ -235,13 +239,13 @@
   <script src="assets/vendor/lightweight-charts.standalone.production.js?v=3333da377a"></script>
   <script src="assets/js/credit.js?v=922ea7e5a7"></script>
   <script src="assets/js/data.js?v=e7538c92af"></script>
-  <script src="assets/js/indicators.js?v=ab227dd66f"></script>
+  <script src="assets/js/indicators.js?v=1f300257a0"></script>
   <script src="assets/js/analytics.js?v=2f0474af72"></script>
   <script src="assets/js/trades.js?v=215a726e0f"></script>
   <script src="assets/js/marginmodel.js?v=28469a7938"></script>
   <script src="assets/js/explore.js?v=e48161fdac"></script>
   <script src="assets/js/calendar.js?v=b45de4fd75"></script>
   <script src="assets/js/drawings.js?v=853bb759a2"></script>
-  <script src="assets/js/app.js?v=5027f1ba4b"></script>
+  <script src="assets/js/app.js?v=f16812118b"></script>
 </body>
 </html>

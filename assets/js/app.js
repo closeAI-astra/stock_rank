@@ -429,7 +429,8 @@
   // ---------- 指数 ----------
   // 市場の信用残: 株探・IRBANK から保存した東証全体の値があればそれを、無ければ stockAI の対象銘柄(約400)の合計を使う
   async function marketCredit() {
-    if (!S.market) S.market = await SRData.fs("market").catch(() => ({}));
+    // 読み込みに失敗したとき(通信の失敗・時間切れ)は印を付けて、次に開いたときに読み直す
+    if (!S.market || S.market.loadFailed) S.market = await SRData.fs("market").catch(() => ({ loadFailed: true }));
     if (!S.marketSaved) {
       const [kabutan, irbank, inst] = await Promise.all([...ARCHIVE_SOURCES.map(([k]) => SRData.own(`${k}/market`).catch(() => null)), SRData.own("inst/market").catch(() => null)]);
       S.marketSaved = { kabutan, irbank }; S.instMarket = inst;
@@ -1932,6 +1933,7 @@
     await marketCredit().catch(() => null);
     const cm = S.market?.creditMarket; const off = (S.instMarket?.margin || []).filter((r) => num(r.buy) !== null && num(r.sell));
     const head = '<div class="row-head"><h3>信用倍率・信用評価損益率(2市場)の予想</h3><small>JPX が毎週火曜に公表する東証・名証の信用倍率(買残 ÷ 売残、株数)と、日経の信用評価損益率(買い方)を、毎営業日の全銘柄の信用残(翌営業日 16時ごろ公表)から先に出します。<b class="tag-fc">予測</b>(その日の制度信用 = 日証金の値までの情報)と<b class="tag-act">実データ</b>(全銘柄の合計。金曜の分は公表値の前日に分かる先回り集計)を分けて表示します</small></div>';
+    if (S.market?.loadFailed) { box.innerHTML = `<section class="panel">${head}${empty("Future Sight の市場データ(market)を読み込めませんでした(通信の失敗か時間切れ)。")}<p class="pad"><button type="button" class="btn" id="rankRatioRetry">読み直す</button></p></section>`; $("#rankRatioRetry", box)?.addEventListener("click", () => { box.innerHTML = '<p class="muted pad">読み込み中…</p>'; drawRatioModel(); }); return; }
     if (!cm?.daily?.length) { box.innerHTML = `<section class="panel">${head}${empty("全銘柄の信用残の合計(stockAI の scripts/build_margin_market.py)がまだ公開されていません。")}</section>`; return; }
     const chk = SRMargin.ratioCheck(off, cm.daily);
     // 予測(その日の引けの時点で公表済みのデータだけ)と、実データ(全銘柄の合計 = 翌営業日に分かる先回り集計)を分ける
@@ -2655,6 +2657,34 @@
   // 新しく足したとき同じ段に入れる単位。ここに無い系列は新しい段
   const MI_SCALE = { NKVI: "vol", VIX: "vol", VIX9D: "vol", VIX3M: "vol", VIX6M: "vol", VXN: "vol", OVX: "vol", GVZ: "vol", VVIX: "volhi", SKEW: "volhi", MOVE: "volhi", VIXTS: "ratio1", VIX9DR: "ratio1", MARGIN: "mratio", MRATIO_D: "mratio", MBUY: "mshares", MSELL: "mshares" };
 
+  // インジケーター(TradingView と同じく、元の系列の足から計算して重ねる/下の段に出す)。id は "F|元の系列|種類|パラメータ"
+  //   [種類, 名前, 既定のパラメータ, パラメータの意味, 説明]。計算は SRInd.study
+  const MI_STUDIES = [
+    ["sma", "移動平均(SMA)", "25", "期間", "直近 n 本の単純平均。元の系列と同じ段に重ねる"],
+    ["ema", "指数平滑移動平均(EMA)", "20", "期間", "新しい値ほど重く平均した線。SMA より早く向きが変わる"],
+    ["bb", "ボリンジャーバンド", "20,2", "期間,σの倍数", "移動平均 ± k×標準偏差。外に出たら行き過ぎ、幅が狭まったら大きく動く前の目安"],
+    ["macd", "MACD", "12,26,9", "短期,長期,シグナル", "短期 EMA − 長期 EMA(MACD)と、その EMA(シグナル)。ヒストグラム = MACD − シグナル。0 やシグナルとの交差で向きの変わり目を見る"],
+    ["rsi", "RSI", "14", "期間", "上げ幅 ÷(上げ幅 + 下げ幅)×100(Wilder)。70 以上は上がりすぎ、30 以下は下がりすぎの目安"],
+    ["stoch", "ストキャスティクス(終値)", "14,3", "期間,%D", "直近 n 本の幅の中で今の値がどこにあるか(0〜100)。この系列には高値・安値が無いので終値の最大・最小で計算"],
+    ["rci", "RCI", "9", "期間", "日付の順位と値の順位の相関(−100〜100)。+80 超は上がり続けて天井圏、−80 未満は下がり続けて底値圏の目安"],
+    ["dev", "移動平均乖離率", "25", "期間", "値 ÷ 移動平均 − 1(%)。0 以下を含む系列(差・z値)は値 − 移動平均"],
+    ["roc", "変化率(ROC)", "20", "期間", "n 本前からの変化率(%)。0 以下を含む系列は差"],
+    ["z", "z値(平均からの偏り)", "250", "期間", "(値 − n 本の平均)÷ 標準偏差。±2 を超えると、その期間の中では珍しい水準"],
+  ];
+  const MI_ST_COLORS = { sma: ["#f7a600", "#ab47bc", "#26a69a", "#ec407a", "#00acc1"], ema: ["#7cb342", "#5c6bc0", "#8d6e63"], bb: ["#2962ff"], macd: ["#2962ff", "#ff6d00"], rsi: ["#7e57c2"], stoch: ["#2962ff", "#ff6d00"], rci: ["#e91e63"], dev: ["#00897b"], roc: ["#6d4c41"], z: ["#c0ca33"] };
+  const miIsStudy = (id) => typeof id === "string" && id.startsWith("F|");
+  const miStudyId = (src, kind, params) => `F|${src}|${kind}|${String(params).replace(/[^0-9.,]/g, "")}`;
+  function miStudyOf(id) {
+    if (!miIsStudy(id)) return null;
+    const [, src, kind, ps = ""] = id.split("|"); const def = MI_STUDIES.find((x) => x[0] === kind); const s = S.miById?.get(src);
+    if (!def || !s) return null;
+    const params = ps.split(",").map(Number).filter((x) => Number.isFinite(x) && x > 0);
+    const pal = MI_ST_COLORS[kind] || ["#78909c"]; const h = [...ps].reduce((a, c) => a + c.charCodeAt(0), 0);
+    return { id, src, kind, params, def, srcSeries: s, name: `${def[1]} ${params.join(",")}`.trim(), on: s.name, color: kind === "sma" || kind === "ema" ? pal[h % pal.length] : pal[0], desc: def[4], osc: !["sma", "ema", "bb"].includes(kind), freq: s.freq };
+  }
+  // 系列でもインジケーターでも
+  const miGet = (id) => S.miById?.get(id) || miStudyOf(id);
+
   function miClean(points) {
     const m = new Map();
     (points || []).forEach(([d, v]) => { const t = normDate(d); const x = num(v); if (t && x !== null) m.set(t, x); });
@@ -2749,7 +2779,7 @@
   function miLayout() {
     let lay = Array.isArray(S.set.miLayout) ? S.set.miLayout : null;
     if (!lay) { lay = []; (S.set.miSel || ["NKVI", "VIX", "NT"]).forEach((id) => lay.push({ id, pane: miPaneFor(id, lay) })); }
-    lay = lay.filter((x, i, a) => S.miById.has(x.id) && a.findIndex((y) => y.id === x.id) === i);
+    lay = lay.filter((x, i, a) => a.findIndex((y) => y.id === x.id) === i && (S.miById.has(x.id) || (miStudyOf(x.id) && a.some((y) => y.id === miStudyOf(x.id).src))));
     const order = [...new Set(lay.map((x) => x.pane).sort((a, b) => a - b))];
     S.set.miLayout = lay.map((x) => ({ id: x.id, pane: order.indexOf(x.pane), ...(x.hidden ? { hidden: true } : {}) }));
     delete S.set.miSel; delete S.set.miMode;
@@ -2762,8 +2792,14 @@
   }
   function miToggle(id) {
     const lay = miLayout();
-    S.set.miLayout = lay.some((x) => x.id === id) ? lay.filter((x) => x.id !== id) : [...lay, { id, pane: miPaneFor(id, lay) }];
+    S.set.miLayout = lay.some((x) => x.id === id) ? lay.filter((x) => x.id !== id && miStudyOf(x.id)?.src !== id) : [...lay, { id, pane: miStudyPane(id, lay) ?? miPaneFor(id, lay) }];
     miLayout(); saveSettings();
+  }
+  // インジケーターの段: 重ねるもの(移動平均・ボリンジャー)は元の系列の段、オシレーターは一番下に新しい段
+  function miStudyPane(id, lay) {
+    const st = miStudyOf(id); if (!st) return null;
+    if (!st.osc) return lay.find((x) => x.id === st.src)?.pane ?? 0;
+    return lay.length ? Math.max(...lay.map((x) => x.pane)) + 1 : 0;
   }
   // 段の移動(TradingView の「上の段へ」「下の段へ」と同じ): 1人だけの段から上へ動くと上の段に重なり、
   // 他と同居している段から下へ動くとすぐ下に新しい段ができる
@@ -2778,7 +2814,7 @@
   async function renderIndicators() {
     const body = $("#indBody");
     const need = [];
-    if (!S.market) need.push(SRData.fs("market").catch(() => ({})).then((x) => { S.market = x; }));
+    if (!S.market || S.market.loadFailed) need.push(SRData.fs("market").catch(() => ({ loadFailed: true })).then((x) => { S.market = x; }));
     if (!S.macro) need.push(SRData.fs("macro").catch(() => ({ error: true })).then((x) => { S.macro = x; }));
     if (!S.miCredit) need.push(marketCredit().catch(() => null).then((x) => { S.miCredit = x || { rows: [] }; }));
     if (!S.miPl) need.push(marginTargets().catch(() => []).then((x) => { S.miPl = x || []; }));
@@ -2792,14 +2828,14 @@
       return `<button type="button" class="ec-card ${isOn(id) ? "sel" : ""}" data-mi="${esc(id)}" title="${esc(s.desc || "")}"><header><b><i class="mi-dot" style="background:${s.color}"></i>${esc(s.name)}</b><small>${esc(st.date)} · ${esc(s.freq)}</small></header><div class="ec-val"><strong>${miVal(s, st.last)}</strong><span>1年の中の位置 ${miPos(st.pos1y)}</span></div><div class="chgs"><span>1日 ${miChg(s, st.c1)}</span><span>5日 ${miChg(s, st.c5)}</span><span>20日 ${miChg(s, st.c20)}</span></div><div class="chgs"><span>1年平均 ${miVal(s, st.avg1y)}</span><span>1年の幅 ${miVal(s, st.lo1y)}〜${miVal(s, st.hi1y)}</span></div>${spark(s.points.slice(s.freq === "日足" ? -120 : -26).map((p) => p[1]), 220, 34, s.color)}</button>`; };
     const cards = `<div class="ec-grid mi-cards">${["NKVI", "VIX", "NT", "MPL", "MARGIN", "NKVI_VIX", "VIXTS"].map(card).join("")}</div>`;
     const tv = `<div class="mi-tv" id="miTv">
-      <div class="tv-top"><button type="button" class="tv-tbtn" id="miAddBtn" title="指標を追加(比較)"><b>＋</b> 指標を追加</button><span class="tv-sep"></span>
+      <div class="tv-top"><button type="button" class="tv-tbtn" id="miAddBtn" title="指標を追加(比較)"><b>＋</b> 指標を追加</button><button type="button" class="tv-tbtn" id="miStudyBtn" title="表示中の指標に MACD・RSI・移動平均などを追加" ${lay.some((x) => !miIsStudy(x.id)) ? "" : "disabled"}><i class="fx">ƒx</i> インジケーター</button><span class="tv-sep"></span>
         <div class="tv-group" role="group" aria-label="足">${[["1d", "日"], ["1w", "週"], ["1mo", "月"]].map(([k, l]) => `<button type="button" data-mi-iv="${k}" class="${(S.set.miIv || "1d") === k ? "active" : ""}" title="${l}足">${l}</button>`).join("")}</div>
         <span class="tv-spacer"></span><button type="button" class="tv-ibtn" data-mi-act="fit" title="全体を表示">⤢</button><button type="button" class="tv-ibtn" data-mi-act="shot" title="画像で保存">📷</button><button type="button" class="tv-ibtn" data-mi-act="full" title="全画面">⛶</button></div>
       <div class="tv-chartwrap mi-wrap" id="miWrap">${lay.length ? "" : `<div class="mi-empty"><button type="button" class="btn primary" id="miAddBtn2">＋ 指標を追加</button><small>上のカード・下の一覧の行を押しても追加できます</small></div>`}<div id="miChart" class="tv-chart"></div><div id="miLegends" class="mi-legends"></div></div>
       <div class="tv-rangebar"><div class="tv-ranges" role="group" aria-label="期間">${MI_RANGES.map(([k, l]) => `<button type="button" data-mi-range="${k}" class="${S.set.miRange === k ? "active" : ""}">${l}</button>`).join("")}</div><span class="tv-spacer"></span><span class="mi-rtxt" id="miRangeTxt"></span><span class="tv-sep"></span>
         <div class="tv-scales" role="group" aria-label="価格軸">${[[2, "%", "パーセント(表示している期間の最初の値からの変化)"], [1, "log", "対数"], [0, "auto", "自動(通常)"]].map(([k, l, t]) => `<button type="button" data-mi-scale="${k}" class="${(S.set.miScale || 0) === k ? "active" : ""}" title="${t}">${l}</button>`).join("")}</div></div>
     </div>`;
-    const notes = lay.map((x) => S.miById.get(x.id)).filter((s) => s?.desc).map((s) => `<li><b style="color:${s.color}">${esc(s.name)}</b>: ${esc(s.desc)}</li>`).join("");
+    const notes = lay.map((x) => miGet(x.id)).filter((s) => s?.desc).map((s) => `<li><b style="color:${s.color}">${esc(s.name)}${s.on ? `(${esc(s.on)})` : ""}</b>: ${esc(s.desc)}</li>`).join("");
     body.innerHTML = `${cards}${tv}${notes ? `<details class="mi-notes-box"><summary>表示中の指標の見方</summary><ul class="mi-notes">${notes}</ul></details>` : ""}
       ${miCorrHtml()}
       ${miTableHtml(cat)}
@@ -2835,6 +2871,7 @@
     miChart = LW.createChart(el, { autoSize: true, ...chartTheme(), ...PAGE_CHART, localization: { locale: "ja-JP", dateFormat: "yyyy/MM/dd" }, timeScale: { ...chartTheme().timeScale, rightOffset: 4 } });
     // 段 0 を先に作るため、段の順に足す
     lay.slice().sort((a, b) => a.pane - b.pane).forEach((e) => {
+      if (miIsStudy(e.id)) { miAddStudySeries(e, iv); return; }
       const s = S.miById.get(e.id); if (!s) return;
       const pts = miResample(s.points, iv);
       const digits = Math.min(3, s.digits);
@@ -2846,18 +2883,19 @@
     });
     // 価格軸: % と log は段ごとに。負の値を含む段(差など)は log・% にできないので通常のまま
     const panes = miChart.panes();
-    panes.forEach((p, i) => { p.setStretchFactor(1); const list = miSeries.filter((x) => x.e.pane === i); const nonPos = list.some((x) => x.pts.some(([, v]) => v <= 0)); list[0]?.sr.priceScale().applyOptions({ mode: nonPos ? 0 : mode }); });
+    // オシレーター(MACD・RSI など)のある段も通常のまま
+    panes.forEach((p, i) => { p.setStretchFactor(1); const list = miSeries.filter((x) => x.e.pane === i); const nonPos = list.some((x) => x.st?.osc || x.pts.some(([, v]) => v <= 0)); list[0]?.sr.priceScale().applyOptions({ mode: nonPos ? 0 : mode }); });
     const from = miRangeStart(); const allDates = miSeries.flatMap((x) => x.pts.map((p) => p[0])); const to = allDates.sort().at(-1);
     if (S.set.miRange === "ALL" || !to) miChart.timeScale().fitContent();
     else { try { miChart.timeScale().setVisibleRange({ from: allDates.find((d) => d >= from) || from, to }); } catch { miChart.timeScale().fitContent(); } }
     const rt = $("#miRangeTxt"); if (rt) rt.textContent = to ? `${S.set.miRange === "ALL" ? allDates[0] : from}〜${to}` : "";
     // 各段の左上に凡例(名前・値・変化、ホバーで ↑ ↓ 👁 ✕)。カーソルの日に値が無い系列(週次・休場日)はその日以前の直近の値
-    const valOf = (x, t) => { let i = x.pts.length - 1; if (t) { while (i >= 0 && x.pts[i][0] > t) i--; } const p = x.pts[i]; if (!p) return { v: "—", c: "" }; const prev = i > 0 ? x.pts[i - 1][1] : null; const ch = prev === null ? null : x.s.chg === "pct" ? (prev ? p[1] / prev - 1 : null) : p[1] - prev; return { v: miVal(x.s, p[1]), c: miChg(x.s, ch) }; };
+    const valOf = (x, t) => { if (x.st) return miStudyVal(x, t); let i = x.pts.length - 1; if (t) { while (i >= 0 && x.pts[i][0] > t) i--; } const p = x.pts[i]; if (!p) return { v: "—", c: "" }; const prev = i > 0 ? x.pts[i - 1][1] : null; const ch = prev === null ? null : x.s.chg === "pct" ? (prev ? p[1] / prev - 1 : null) : p[1] - prev; return { v: miVal(x.s, p[1]), c: miChg(x.s, ch) }; };
     const drawLegends = () => {
       let y = 0; const out = [];
       miChart.panes().forEach((p, i) => {
         const h = p.getHeight() || paneH; // eslint-disable-line
-        const rows = miSeries.filter((x) => x.e.pane === i).map((x) => { const { v, c } = valOf(x, null); return `<div class="lg-ind ${x.e.hidden ? "off" : ""}" data-mi-lg="${esc(x.s.id)}" title="${esc(x.s.desc || x.s.src)}"><i class="mi-dot" style="background:${x.s.color}"></i><b>${esc(x.s.name)}</b><span class="mi-lv" data-mi-v="${esc(x.s.id)}">${v}</span><em class="mi-lc" data-mi-c="${esc(x.s.id)}">${c}</em><small class="mi-lf">${iv === "1d" ? esc(x.s.freq) : iv === "1w" ? "週足" : "月足"}</small><span class="lg-btns"><button type="button" data-lg-act="up" title="上の段へ">↑</button><button type="button" data-lg-act="down" title="下の段へ(他と同じ段なら新しい段へ)">↓</button><button type="button" data-lg-act="eye" title="表示/非表示">👁</button><button type="button" data-lg-act="del" title="外す">✕</button></span></div>`; }).join("");
+        const rows = miSeries.filter((x) => x.e.pane === i).map((x) => { const { v, c } = valOf(x, null); return `<div class="lg-ind ${x.e.hidden ? "off" : ""}" data-mi-lg="${esc(x.s.id)}" title="${esc(x.s.desc || x.s.src)}"><i class="mi-dot" style="background:${x.s.color}"></i><b>${esc(x.s.name)}</b><span class="mi-lv" data-mi-v="${esc(x.s.id)}">${v}</span><em class="mi-lc" data-mi-c="${esc(x.s.id)}">${c}</em><small class="mi-lf">${x.st ? `${esc(x.st.on)} · ` : ""}${iv === "1d" ? esc(x.s.freq) : iv === "1w" ? "週足" : "月足"}</small><span class="lg-btns">${x.st ? "" : `<button type="button" data-lg-act="study" title="この指標にインジケーター(MACD・RSI・移動平均など)を追加">ƒ</button>`}<button type="button" data-lg-act="up" title="上の段へ">↑</button><button type="button" data-lg-act="down" title="下の段へ(他と同じ段なら新しい段へ)">↓</button><button type="button" data-lg-act="eye" title="表示/非表示">👁</button><button type="button" data-lg-act="del" title="外す">✕</button></span></div>`; }).join("");
         out.push(`<div class="mi-plg" style="top:${y + 4}px">${rows}</div>`); y += h + 1;
       });
       $("#miLegends").innerHTML = out.join("");
@@ -2871,6 +2909,76 @@
       const t = param?.time ? String(param.time) : null;
       miSeries.forEach((x) => { const { v, c } = valOf(x, t); const a = $(`[data-mi-v="${CSS.escape(x.s.id)}"]`), b = $(`[data-mi-c="${CSS.escape(x.s.id)}"]`); if (a) a.textContent = v.replace(/<[^>]+>/g, ""); if (b) b.innerHTML = c; });
     });
+  }
+  // ---------- インジケーター(元の系列の足 = 今の日/週/月足から計算) ----------
+  function miAddStudySeries(e, iv) {
+    const st = miStudyOf(e.id); if (!st) return;
+    const base = miResample(st.srcSeries.points, iv); const r = SRInd.study(st.kind, base.map((p) => p[1]), st.params); if (!r) return;
+    const steps = st.srcSeries.freq !== "日足" && iv === "1d";
+    // 桁: 線の大きさに合わせる(NT倍率の MACD は 0.0x、日経平均の MACD は 100 前後)
+    const mx = Math.max(0, ...r.lines.flatMap((l) => l.values.filter(Number.isFinite).map(Math.abs)));
+    const digits = !st.osc ? Math.min(3, st.srcSeries.digits) : mx < 0.1 ? 4 : mx < 1 ? 3 : mx < 100 ? 2 : mx < 1000 ? 1 : 0;
+    const pf = { type: "price", precision: digits, minMove: 10 ** -digits };
+    const pal = MI_ST_COLORS[st.kind] || ["#78909c"]; const upC = css("--up") || "#26a69a", dnC = css("--down") || "#ef5350";
+    let ci = 0; const lines = [];
+    r.lines.forEach((l) => {
+      let sr;
+      if (l.hist) {
+        sr = miChart.addSeries(LW.HistogramSeries, { priceLineVisible: false, lastValueVisible: false, visible: !e.hidden, priceFormat: pf }, e.pane);
+        sr.setData(base.map(([d], i) => (Number.isFinite(l.values[i]) ? { time: d, value: l.values[i], color: alpha(l.values[i] >= 0 ? upC : dnC, 0.55) } : { time: d })));
+      } else {
+        const color = st.kind === "sma" || st.kind === "ema" ? st.color : st.kind === "bb" && l.key === "mid" ? alpha(pal[0], 0.6) : pal[Math.min(ci++, pal.length - 1)];
+        sr = miChart.addSeries(LW.LineSeries, { color, lineWidth: st.osc ? 1.5 : 1, title: "", visible: !e.hidden, priceLineVisible: false, lastValueVisible: !e.hidden && st.osc, crosshairMarkerVisible: false, lineStyle: st.kind === "bb" && l.key === "mid" ? LW.LineStyle.Dashed : LW.LineStyle.Solid, lineType: steps ? LW.LineType.WithSteps : LW.LineType.Simple, priceFormat: pf }, e.pane);
+        sr.setData(base.map(([d], i) => (Number.isFinite(l.values[i]) ? { time: d, value: l.values[i] } : { time: d })));
+      }
+      lines.push({ ...l, sr });
+    });
+    const main = lines.find((l) => !l.hist) || lines[0];
+    (r.levels || []).forEach((lv) => main.sr.createPriceLine({ price: lv, color: css("--tv-grid2"), lineStyle: LW.LineStyle.Dashed, lineWidth: 1, axisLabelVisible: false, title: "" }));
+    const pts = base.map(([d], i) => [d, main.values[i]]).filter(([, v]) => Number.isFinite(v));
+    miSeries.push({ s: { id: st.id, name: st.name, color: lines.find((l) => !l.hist)?.sr.options().color || st.color, desc: `${st.desc}(${st.on} の${iv === "1w" ? "週足" : iv === "1mo" ? "月足" : st.srcSeries.freq}から計算)`, src: st.on, freq: st.srcSeries.freq }, e, sr: main.sr, pts, st, lines, dates: base.map((p) => p[0]), digits });
+  }
+  // 凡例の値: カーソルの日(無ければ最新)の各線の値
+  function miStudyVal(x, t) {
+    let i = x.dates.length - 1; if (t) { while (i >= 0 && x.dates[i] > t) i--; }
+    if (i < 0) return { v: "—", c: "" };
+    const v = x.lines.filter((l) => !(x.st.kind === "bb" && l.key === "mid")).map((l) => { const y = l.values[i]; return `${x.lines.length > 1 ? `${l.name} ` : ""}${Number.isFinite(y) ? y.toFixed(x.digits) : "—"}`; }).join("  ");
+    return { v, c: "" };
+  }
+  // ---------- インジケーターを追加するダイアログ ----------
+  let miStTarget = null;
+  function openMiStModal(target) {
+    const srcs = (S.set.miLayout || []).filter((x) => !miIsStudy(x.id)).map((x) => x.id);
+    if (!srcs.length) { toast("先に指標(NT倍率など)をチャートに追加してください"); return; }
+    miStTarget = target && srcs.includes(target) ? target : srcs.includes(miStTarget) ? miStTarget : srcs.includes("NT") ? "NT" : srcs[0];
+    const m = $("#miStModal"); m.hidden = false; const i = $("#miStInput"); i.value = ""; drawMiStModal(); i.focus();
+  }
+  function drawMiStModal() {
+    const lay = S.set.miLayout || []; const srcs = lay.filter((x) => !miIsStudy(x.id)).map((x) => S.miById.get(x.id)).filter(Boolean);
+    $("#miStTarget").innerHTML = srcs.map((s) => `<option value="${esc(s.id)}" ${s.id === miStTarget ? "selected" : ""}>${esc(s.name)}(${esc(s.freq)})</option>`).join("");
+    const q = ($("#miStInput").value || "").trim().toLowerCase();
+    const mine = lay.filter((x) => miStudyOf(x.id)?.src === miStTarget).map((x) => miStudyOf(x.id));
+    const row = ([k, name, def, pdesc, desc]) => { const on = mine.filter((st) => st.kind === k); return `<div class="ind-row mi-st-row ${on.length ? "on" : ""}" data-st-kind="${k}" title="${esc(desc)}"><span class="chk">${on.length ? "✓" : ""}</span><button type="button" class="mi-st-name" data-st-add="${k}">${esc(name)}<small>${esc(desc)}</small></button><label class="mi-st-par"><small>${esc(pdesc)}</small><input type="text" inputmode="decimal" value="${esc(def)}" data-st-par="${k}" aria-label="${esc(name)} の${esc(pdesc)}"></label><button type="button" class="btn" data-st-add="${k}">追加</button></div>${on.map((st) => `<div class="ind-row mi-st-on"><span class="chk"></span><i class="mi-dot" style="background:${st.color}"></i><span class="mi-rn">${esc(st.name)}</span><button type="button" class="btn" data-st-del="${esc(st.id)}">外す</button></div>`).join("")}`; };
+    const list = MI_STUDIES.filter(([k, n, , , d]) => !q || `${k} ${n} ${d}`.toLowerCase().includes(q));
+    const g1 = list.filter(([k]) => ["sma", "ema", "bb"].includes(k)), g2 = list.filter(([k]) => !["sma", "ema", "bb"].includes(k));
+    $("#miStList").innerHTML = (g1.length ? `<h4>チャートに重ねる(元の指標と同じ段)</h4>${g1.map(row).join("")}` : "") + (g2.length ? `<h4>オシレーター(下に段を追加)</h4>${g2.map(row).join("")}` : "") || '<p class="muted pad">見つかりません</p>';
+  }
+  function miStAdd(kind) {
+    const inp = $(`[data-st-par="${kind}"]`, $("#miStList")); const def = MI_STUDIES.find((x) => x[0] === kind)?.[2] || "";
+    const ps = (inp?.value || def).split(/[,\s、]+/).map(Number).filter((x) => Number.isFinite(x) && x > 0);
+    const id = miStudyId(miStTarget, kind, (ps.length ? ps : def.split(",").map(Number)).join(","));
+    const lay = miLayout(); if (lay.some((x) => x.id === id)) { toast("同じインジケーターがすでにあります"); return; }
+    miToggle(id); drawMiStModal(); renderIndicators();
+  }
+  function bindMiStModal() {
+    if (bindMiStModal.done) return; bindMiStModal.done = true;
+    $("#miStInput").addEventListener("input", drawMiStModal);
+    $("#miStTarget").addEventListener("change", (e) => { miStTarget = e.target.value; drawMiStModal(); });
+    $("#miStList").addEventListener("click", (e) => {
+      const a = e.target.closest("[data-st-add]"); if (a) { miStAdd(a.dataset.stAdd); return; }
+      const d = e.target.closest("[data-st-del]"); if (d) { miToggle(d.dataset.stDel); drawMiStModal(); renderIndicators(); }
+    });
+    $("#miStList").addEventListener("keydown", (e) => { const p = e.target.closest("[data-st-par]"); if (p && e.key === "Enter") { e.preventDefault(); miStAdd(p.dataset.stPar); } });
   }
   // ---------- 指標を追加(TradingView の比較・インジケーターのダイアログと同じ形) ----------
   const MI_KINDS = [["all", "すべて"], ["vol", "ボラティリティ"], ["ratio", "比率・差"], ["idx", "株価指数"], ["fx", "金利・為替"], ["jpx", "需給"], ["wk", "市況(週足)"]];
@@ -2921,7 +3029,8 @@
     return `<section class="panel"><div class="row-head"><h3>指標の一覧(${cat.length})</h3><small>行を押すとチャートに追加・削除 · 変化は株価指数・為替・週足の市況は %、それ以外は差(ポイント)· 週足は 1本=1週 · 「位置」はその期間の中で今の値より低かった日の割合</small></div><div class="table-wrap tall"><table class="grid mi-table"><thead><tr><th>指標</th><th>最新</th><th>日付</th><th>1本前比</th><th>5本前比</th><th>20本前比</th><th>1年平均</th><th>1年の中の位置</th><th>全期間の位置</th><th>期間</th><th>出典</th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
   }
   function bindIndicators(body) {
-    bindMiModal();
+    bindMiModal(); bindMiStModal();
+    $("#miStudyBtn", body)?.addEventListener("click", () => openMiStModal());
     const re = () => { saveSettings(); renderIndicators(); };
     $$("[data-mi]", body).forEach((el) => el.addEventListener("click", () => { miToggle(el.dataset.mi); renderIndicators(); }));
     ["#miAddBtn", "#miAddBtn2"].forEach((sel) => $(sel, body)?.addEventListener("click", openMiModal));
@@ -2937,6 +3046,7 @@
     $("#miLegends", body)?.addEventListener("click", (e) => {
       const b = e.target.closest("[data-lg-act]"); const row = e.target.closest("[data-mi-lg]"); if (!b || !row) return;
       const id = row.dataset.miLg; const act = b.dataset.lgAct;
+      if (act === "study") { openMiStModal(id); return; }
       if (act === "del") miToggle(id);
       if (act === "up" || act === "down") miMove(id, act === "up" ? -1 : 1);
       if (act === "eye") { const x = S.set.miLayout.find((y) => y.id === id); if (x) { if (x.hidden) delete x.hidden; else x.hidden = true; saveSettings(); } }
