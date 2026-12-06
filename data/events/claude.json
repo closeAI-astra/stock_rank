@@ -1,13 +1,7 @@
 {
-  "updatedAt": "2026-11-29T19:55:00+09:00",
+  "updatedAt": "2026-12-06T19:55:00+09:00",
   "note": "Claude が毎週調べた予定(公式発表で確認すること)",
   "events": [
-    {"date": "2026-11-23", "kind": "claude", "title": "勤労感謝の日(東証休場)", "note": "21日からの3連休。米国市場は通常取引", "source": "https://www8.cao.go.jp/chosei/shukujitsu/gaiyou.html"},
-    {"date": "2026-11-25", "kind": "macro", "title": "米10月PCE(個人所得・支出)", "note": "日本時間 22:30", "source": "https://www.bea.gov/data/income-saving/personal-income"},
-    {"date": "2026-11-25", "kind": "macro", "title": "米 7-9月期GDP改定値", "note": "日本時間 22:30(10月PCEと同時刻)。速報値は年率3.4%", "source": "https://www.bea.gov/news/schedule"},
-    {"date": "2026-11-26", "kind": "claude", "title": "米国 感謝祭(米市場休場)", "note": "NYSE・Nasdaq 休場。東証は通常取引だが海外勢不在で薄商い", "source": "https://www.nyse.com/trade/hours-calendars"},
-    {"date": "2026-11-27", "kind": "claude", "title": "米市場 短縮取引(ブラックフライデー)", "note": "米国時間13:00(日本時間28日 3:00)で終了。年末商戦の初動に注目", "source": "https://www.nyse.com/trade/hours-calendars"},
-    {"date": "2026-11-27", "kind": "macro", "title": "東京都区部CPI(11月中旬速報)", "note": "8:30(26日を含む週の金曜公表の原則)", "source": "https://www.stat.go.jp/data/cpi/index.html"},
     {"date": "2026-11-30", "kind": "index", "title": "MSCI 11月定期見直し 実施", "note": "30日の大引けで入れ替え(12/1から適用)。日本の標準指数は採用0・除外5(ANA HD、大東建託、阪急阪神HD、日本ビルファンドなど)。対象銘柄は引けに大量の売買", "source": "https://www.msci.com/eqb/gimi/stdindex/MSCI_Nov26_STPublicList.pdf"},
     {"date": "2026-12-01", "kind": "macro", "title": "法人企業統計(7-9月期)", "note": "8:50 公表。設備投資の動向は12/8のGDP2次速報の改定材料", "source": "https://www.mof.go.jp/pri/reference/ssc/results/release_info.htm"},
     {"date": "2026-12-04", "kind": "macro", "title": "米11月雇用統計", "note": "日本時間 22:30。FOMC(12/8-9)前の最後の雇用統計。10月分は+16.5万人・失業率4.1%", "source": "https://www.bls.gov/schedule/news_release/empsit.htm"},
@@ -25,6 +19,7 @@
     {"date": "2026-12-25", "kind": "claude", "title": "米市場 短縮取引(クリスマスイブ)", "note": "米国時間24日13:00(日本時間25日 3:00)で終了", "source": "https://www.nyse.com/trade/hours-calendars"},
     {"date": "2026-12-25", "kind": "macro", "title": "東京都区部CPI(12月中旬速報)", "note": "8:30(26日を含む週の金曜公表の原則)", "source": "https://www.stat.go.jp/data/cpi/index.html"},
     {"date": "2026-12-28", "kind": "claude", "title": "年内受渡の最終約定日", "note": "この日の約定分までが12/30受渡=2026年の損益・NISA枠の扱い(受渡は約定日+2営業日)。証券会社の案内で確認", "source": "https://www.jpx.co.jp/"},
-    {"date": "2026-12-30", "kind": "claude", "title": "大納会", "note": "年内最後の取引日(9:00〜15:30、通常どおり)。12/31〜1/3 休場、大発会は 2027-01-04(月)", "source": "https://www.jpx.co.jp/"}
+    {"date": "2026-12-30", "kind": "claude", "title": "大納会", "note": "年内最後の取引日(9:00〜15:30、通常どおり)。12/31〜1/3 休場、大発会は 2027-01-04(月)", "source": "https://www.jpx.co.jp/corporate/news/news-releases/0061/20261127-01.html"},
+    {"date": "2027-01-04", "kind": "claude", "title": "大発会", "note": "2027年最初の取引日(前場9:00〜)。年末年始休場明けで海外市場の動きをまとめて織り込む", "source": "https://www.jpx.co.jp/corporate/news/news-releases/0061/20261127-01.html"}
   ]
 }
