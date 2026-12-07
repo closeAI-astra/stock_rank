@@ -32,8 +32,8 @@
   // 種類の判定: 取引履歴(取引区分・売買区分・建単価の列がある)/ 実現損益(実現損益の列がある)
   function parse(text) {
     const rows = String(text || "").replace(/^﻿/, "").split(/\r?\n/).filter((l) => l.trim()).map(splitLine);
-    const hi = rows.findIndex((r) => r.includes("約定日") && r.some((c) => /銘柄コード/.test(c)));
-    if (hi < 0) throw new Error("見出しの行(約定日・銘柄コード)が見つかりませんでした");
+    const hi = rows.findIndex((r) => r.includes("約定日") && r.some((c) => /銘柄コード|ティッカー|ファンド名/.test(c)));
+    if (hi < 0) throw new Error("見出しの行(約定日・銘柄コード/ティッカー/ファンド名)が見つかりませんでした");
     const h = rows[hi];
     const col = (re) => h.findIndex((c) => re.test(c));
     const body = rows.slice(hi + 1).filter((r) => normDate(r[0]));
@@ -43,7 +43,7 @@
       const out = body.map((r) => ({ d: normDate(r[c.d]), code: r[c.code], name: r[c.name] || "", acct: r[c.acct] || "", credit: r[c.credit] || "", side: r[c.side] || "", qty: n(r[c.qty]), price: n(r[c.price]), avg: n(r[c.avg]), pl: n(r[c.pl]) })).filter((x) => x.code);
       return finish("realized", out);
     }
-    if (col(/取引区分/) >= 0 && col(/売買区分/) >= 0) {
+    if (col(/取引区分/) >= 0 && col(/売買区分/) >= 0 && col(/銘柄コード/) >= 0 && col(/ティッカー/) < 0) {
       const c = { d: col(/^約定日/), code: col(/銘柄コード/), name: col(/銘柄名/), acct: col(/口座区分/), kind: col(/取引区分/), side: col(/売買区分/), credit: col(/信用区分/), qty: col(/数量/), price: col(/^単価/), fee: col(/^手数料/), tax: col(/^税金等/), misc: col(/^諸費用/), amount: col(/^受渡金額/), odate: col(/^建約定日/), oprice: col(/^建単価/) };
       const out = body.map((r) => ({
         d: normDate(r[c.d]), code: r[c.code], name: r[c.name] || "", acct: r[c.acct] || "", kind: r[c.kind] || "", side: r[c.side] || "", credit: r[c.credit] || "",
@@ -52,7 +52,35 @@
       })).filter((x) => x.code && x.qty > 0);
       return finish("trades", out);
     }
-    throw new Error("楽天証券の「取引履歴(国内株式)」または「実現損益(国内株式)」の CSV ではないようです");
+    // 米国株の取引履歴: ティッカー・単価［USドル］・為替レート。円に直して国内株と同じ台帳に入れる(損益は円建て。為替の損益も含む)
+    if (col(/ティッカー/) >= 0) {
+      const c = { d: col(/^約定日/), code: col(/ティッカー/), name: col(/銘柄名/), acct: col(/^口座/), kind: col(/取引区分/), side: col(/売買区分/), credit: col(/信用区分/), qty: col(/数量/), price: col(/^単価/), gross: col(/^約定代金/), fx: col(/為替レート/), fee: col(/^手数料/), tax: col(/^税金/), usd: col(/受渡金額.USドル/), jpy: col(/受渡金額.円/) };
+      const out = body.map((r) => {
+        const qty = n(r[c.qty]), px = n(r[c.price]), fx = n(r[c.fx]) || 0, feeUsd = n(r[c.fee]) + n(r[c.tax]);
+        const gross = n(r[c.gross]) || px * qty; const jpy = n(r[c.jpy]), usd = n(r[c.usd]);
+        const kind = r[c.kind] || "", side = r[c.side] || "";
+        const t = { d: normDate(r[c.d]), code: (r[c.code] || "").trim(), name: r[c.name] || "", acct: r[c.acct] || "", kind, side, credit: r[c.credit] || "", qty, mkt: "US", fx, usdPx: px, usdFee: feeUsd, price: px * fx, fees: 0, amount: 0, odate: null, oprice: 0 };
+        if (kind === "現物") {
+          // 1株あたりの円の金額(買いは手数料込みの取得額、売りは手数料を引いた受取額)
+          const yenAmt = jpy || (usd ? usd * fx : (/買/.test(side) ? gross + feeUsd : gross - feeUsd) * fx);
+          t.price = qty ? yenAmt / qty : 0;
+        } else t.fees = feeUsd * fx;
+        return t;
+      }).filter((x) => x.code && x.qty > 0 && x.d);
+      return finish("us", out);
+    }
+    // 投資信託の取引履歴: ファンド名・数量［口］・受渡金額[円]。買付・再投資・入庫 → 保有、解約・売却 → 実現損益(受渡金額 − 平均取得額)。
+    // 分配金の再投資は、その日の受け取り(実現損益)としても数える
+    if (col(/ファンド名/) >= 0) {
+      const c = { d: col(/^約定日/), name: col(/ファンド名/), acct: col(/^口座/), kind: col(/^取引$/), qty: col(/数量/), amount: col(/^受渡金額/) };
+      const out = body.map((r) => {
+        const kind = r[c.kind] || ""; const qty = n(r[c.qty]); const amtText = String(r[c.amount] ?? "").trim(); const amount = n(amtText);
+        const known = amtText !== "" && amtText !== "-";
+        return { d: normDate(r[c.d]), code: `投信:${(r[c.name] || "").trim()}`, name: (r[c.name] || "").trim(), acct: r[c.acct] || "", kind: `投信${kind}`, side: kind, credit: "", qty, mkt: "FUND", price: qty && known ? amount / qty : 0, fees: 0, amount: known ? amount : null, odate: null, oprice: 0 };
+      }).filter((x) => x.name && x.d && (x.qty > 0 || (x.amount || 0) > 0));
+      return finish("funds", out);
+    }
+    throw new Error("楽天証券の取引履歴(国内株式・米国株式・投資信託)または実現損益(国内株式)の CSV ではないようです");
   }
   function finish(type, rows) {
     const ds = rows.map((r) => r.d).sort();
@@ -60,20 +88,21 @@
   }
 
   // ---------- 保存(項目を配列にして容量を抑える) ----------
-  const T_KEYS = ["d", "code", "name", "acct", "kind", "side", "credit", "qty", "price", "fees", "amount", "odate", "oprice"];
+  const T_KEYS = ["d", "code", "name", "acct", "kind", "side", "credit", "qty", "price", "fees", "amount", "odate", "oprice", "mkt", "fx", "usdPx", "usdFee"];
   const R_KEYS = ["d", "code", "name", "acct", "credit", "side", "qty", "price", "avg", "pl"];
   const pack = (rows, keys) => rows.map((r) => keys.map((k) => r[k] ?? null));
-  const unpack = (rows, keys) => (rows || []).map((a) => Object.fromEntries(keys.map((k, i) => [k, a[i]])));
+  const OPTIONAL = new Set(["mkt", "fx", "usdPx", "usdFee"]); // 米国株・投資信託だけが持つ項目(国内株では付けない)
+  const unpack = (rows, keys) => (rows || []).map((a) => Object.fromEntries(keys.map((k, i) => [k, a[i] ?? null]).filter(([k, v]) => !(OPTIONAL.has(k) && v === null))));
   function load(store = root.localStorage) {
     try {
-      const v = JSON.parse(store.getItem(KEY) || "null"); if (!v) return { trades: null, realized: null };
+      const v = JSON.parse(store.getItem(KEY) || "null"); if (!v) return { trades: null, realized: null, us: null, funds: null };
       const f = (x, keys) => (x ? { ...x, rows: unpack(x.rows, keys) } : null);
-      return { trades: f(v.trades, T_KEYS), realized: f(v.realized, R_KEYS) };
-    } catch { return { trades: null, realized: null }; }
+      return { trades: f(v.trades, T_KEYS), realized: f(v.realized, R_KEYS), us: f(v.us, T_KEYS), funds: f(v.funds, T_KEYS) };
+    } catch { return { trades: null, realized: null, us: null, funds: null }; }
   }
   function save(data, store = root.localStorage) {
     const f = (x, keys) => (x ? { ...x, rows: pack(x.rows, keys) } : null);
-    try { store.setItem(KEY, JSON.stringify({ trades: f(data.trades, T_KEYS), realized: f(data.realized, R_KEYS) })); return true; } catch { return false; }
+    try { store.setItem(KEY, JSON.stringify({ trades: f(data.trades, T_KEYS), realized: f(data.realized, R_KEYS), us: f(data.us, T_KEYS), funds: f(data.funds, T_KEYS) })); return true; } catch { return false; }
   }
   // 新しい CSV を足す: 新しいファイルが含む期間(最初〜最後の約定日)はそのファイルの行で置き換え、期間の外の古い行は残す。
   // (同じ日・同じ値の約定が本当に2本あることもあるので、行の中身で重複を消すのではなく期間で置き換える)
@@ -105,55 +134,71 @@
     if (t.kind === "現物") return /買/.test(t.side) ? "buy" : /売/.test(t.side) ? "sell" : null;
     if (/現引/.test(t.kind)) return "genbiki";
     if (/現渡/.test(t.kind)) return "genwatashi";
+    if (t.mkt === "FUND") return /買付/.test(t.side) ? "buy" : /再投資/.test(t.side) ? "reinvest" : /入庫|移管/.test(t.side) ? "transferIn" : /解約|売却|償還|出庫/.test(t.side) ? "sell" : null;
     return null;
   }
   // 同じ日の中は「建て・買付」→「返済・売付・現引・現渡」の順(CSV の並び順に依存しない)
-  const ORDER = { open: 0, buy: 0, close: 1, sell: 1, genbiki: 1, genwatashi: 1 };
+  const ORDER = { open: 0, buy: 0, reinvest: 0, transferIn: 0, close: 1, sell: 1, genbiki: 1, genwatashi: 1 };
 
-  function newBook() { return { margin: new Map(), cash: new Map(), unmatched: [] }; } // margin: code → [{dir, qty, cost, odate}], cash: code → {qty, cost(平均)}
+  function newBook() { return { margin: new Map(), cash: new Map(), unmatched: [], unknownCost: [] }; } // margin: code → [{dir, qty, cost, odate}], cash: code → {qty, cost(平均)}
   function takeMargin(book, code, dir, qty, oprice, odate) {
     const L = book.margin.get(code) || []; let left = qty; let costSum = 0, got = 0;
     const score = (lot) => (lot.dir !== dir ? 9 : (odate && lot.odate === odate ? 0 : 2) + (oprice && Math.abs(lot.cost - oprice) <= Math.max(0.011, oprice * 1e-4) ? 0 : 1));
+    let usdCost = 0, usdFee = 0;
     while (left > 1e-9) {
       let best = -1, bs = 9;
       L.forEach((lot, i) => { if (lot.qty > 1e-9) { const s = score(lot); if (s < bs) { bs = s; best = i; } } });
       if (best < 0) break;
       const lot = L[best]; const q = Math.min(lot.qty, left);
-      costSum += q * lot.cost; got += q; lot.qty -= q; left -= q;
+      costSum += q * lot.cost; got += q; if (lot.usdPx) { usdCost += q * lot.usdPx; usdFee += (lot.usdFee || 0) * q / (lot.qty0 || lot.qty); }
+      lot.qty -= q; left -= q;
     }
     book.margin.set(code, L.filter((x) => x.qty > 1e-9));
     if (left > 1e-6) book.unmatched.push({ code, qty: left, what: dir > 0 ? "信用買の返済" : "信用売の返済" });
-    return { got, avg: got ? costSum / got : null };
+    return { got, avg: got ? costSum / got : null, usdAvg: got && usdCost ? usdCost / got : null, usdFee };
   }
   function addCash(book, code, qty, unitCost) {
-    const c = book.cash.get(code) || { qty: 0, cost: 0 };
+    const c = book.cash.get(code) || { qty: 0, cost: 0, unknown: 0 };
+    if (unitCost === null) { c.unknown = (c.unknown || 0) + qty; book.cash.set(code, c); return; } // 取得額が分からない(入庫など)
     const q = c.qty + qty; c.cost = q > 0 ? (c.qty * c.cost + qty * unitCost) / q : 0; c.qty = q; book.cash.set(code, c);
   }
   function takeCash(book, code, qty) {
-    const c = book.cash.get(code); if (!c || c.qty <= 1e-9) { book.unmatched.push({ code, qty, what: "現物の売り" }); return { got: 0, avg: null }; }
-    const got = Math.min(c.qty, qty); if (qty - got > 1e-6) book.unmatched.push({ code, qty: qty - got, what: "現物の売り" }); c.qty -= got; const avg = c.cost; if (c.qty <= 1e-9) book.cash.delete(code);
+    const c = book.cash.get(code);
+    // 取得額が分からない分(入庫)から先に払い出す
+    if (c && c.unknown > 1e-9) { const u = Math.min(c.unknown, qty); c.unknown -= u; qty -= u; if (qty <= 1e-9) { if (c.qty <= 1e-9 && c.unknown <= 1e-9) book.cash.delete(code); return { got: 0, avg: null, unknown: u }; } }
+    if (!c || c.qty <= 1e-9) { book.unmatched.push({ code, qty, what: "現物の売り" }); return { got: 0, avg: null }; }
+    const got = Math.min(c.qty, qty); if (qty - got > 1e-6) book.unmatched.push({ code, qty: qty - got, what: "現物の売り" }); c.qty -= got; const avg = c.cost; if (c.qty <= 1e-9 && !(c.unknown > 1e-9)) book.cash.delete(code);
     return { got, avg };
   }
   function applySplit(book, code, r) {
-    (book.margin.get(code) || []).forEach((lot) => { lot.qty *= r; lot.cost /= r; });
+    (book.margin.get(code) || []).forEach((lot) => { lot.qty *= r; if (lot.qty0) lot.qty0 *= r; lot.cost /= r; if (lot.usdPx) lot.usdPx /= r; });
     const c = book.cash.get(code); if (c) { c.qty *= r; c.cost /= r; }
   }
 
-  // 1件の約定を台帳に入れる。返り値は取引履歴から計算した実現損益(実現損益 CSV が無いときに使う)
+  // 1件の約定を台帳に入れる。返り値: { rz: 取引履歴から計算した実現損益, closed: 決済(返済・売却)だったか }
   function apply(book, t) {
-    const k = kindOf(t); const dir = dirOf(t);
-    if (k === "open") { const L = book.margin.get(t.code) || []; L.push({ dir, qty: t.qty, cost: t.price, odate: t.d }); book.margin.set(t.code, L); return 0; }
+    const k = kindOf(t); const dir = dirOf(t); const R = (rz, closed = true) => ({ rz, closed });
+    if (k === "open") { const L = book.margin.get(t.code) || []; L.push({ dir, qty: t.qty, qty0: t.qty, cost: t.price, odate: t.d, usdPx: t.mkt === "US" ? t.usdPx : 0, usdFee: t.mkt === "US" ? t.usdFee : 0 }); book.margin.set(t.code, L); return R(0, false); }
     if (k === "close") {
-      const r = takeMargin(book, t.code, dir, t.qty, t.oprice, t.odate); const base = t.oprice || r.avg;
+      const r = takeMargin(book, t.code, dir, t.qty, t.mkt === "US" ? 0 : t.oprice, t.mkt === "US" ? null : t.odate);
+      // 米国株の信用: 損益はドルで決まり、決済日の為替で円にする(建てたときの為替は関係しない)
+      if (t.mkt === "US") return R(r.usdAvg === null ? 0 : ((t.usdPx - r.usdAvg) * r.got * dir - t.usdFee - r.usdFee) * t.fx);
+      const base = t.oprice || r.avg;
       // 楽天の取引履歴では、信用返済の受渡金額 = 手数料・金利などを引いた後の損益(損のときはマイナス)
-      if (t.amount && base && Math.abs(t.amount - ((t.price - base) * t.qty * dir - t.fees)) < Math.max(2, Math.abs(t.amount) * 0.01)) return t.amount;
-      return base ? (t.price - base) * t.qty * dir - t.fees : 0;
+      if (t.amount && base && Math.abs(t.amount - ((t.price - base) * t.qty * dir - t.fees)) < Math.max(2, Math.abs(t.amount) * 0.01)) return R(t.amount);
+      return R(base ? (t.price - base) * t.qty * dir - t.fees : 0);
     }
-    if (k === "buy") { addCash(book, t.code, t.qty, t.price + t.fees / t.qty); return 0; }
-    if (k === "sell") { const r = takeCash(book, t.code, t.qty); return r.avg === null ? 0 : (t.price - r.avg) * r.got - t.fees; }
-    if (k === "genbiki") { takeMargin(book, t.code, 1, t.qty, t.oprice, t.odate); addCash(book, t.code, t.qty, t.price || t.oprice); return 0; }
-    if (k === "genwatashi") { const s = takeMargin(book, t.code, -1, t.qty, t.oprice, t.odate); const c = takeCash(book, t.code, t.qty); return s.avg !== null && c.avg !== null ? (s.avg - c.avg) * Math.min(s.got, c.got) - t.fees : 0; }
-    return 0;
+    if (k === "buy") { addCash(book, t.code, t.qty, t.price + t.fees / t.qty); return R(0, false); }
+    if (k === "reinvest") { if (t.qty > 0) addCash(book, t.code, t.qty, t.price); return R(t.amount || 0, false); } // 分配金の再投資 = 受け取った分配金
+    if (k === "transferIn") { addCash(book, t.code, t.qty, t.amount === null ? null : t.price); return R(0, false); }
+    if (k === "sell") {
+      const r = takeCash(book, t.code, t.qty);
+      if (r.unknown) book.unknownCost.push({ code: t.code, d: t.d, qty: r.unknown, amount: t.price * r.unknown });
+      return R(r.avg === null ? 0 : (t.price - r.avg) * r.got - t.fees, r.got > 0);
+    }
+    if (k === "genbiki") { takeMargin(book, t.code, 1, t.qty, t.oprice, t.odate); addCash(book, t.code, t.qty, t.price || t.oprice); return R(0, false); }
+    if (k === "genwatashi") { const sh = takeMargin(book, t.code, -1, t.qty, t.oprice, t.odate); const c = takeCash(book, t.code, t.qty); return R(sh.avg !== null && c.avg !== null ? (sh.avg - c.avg) * Math.min(sh.got, c.got) - t.fees : 0); }
+    return R(0, false);
   }
 
   // 引けで建玉を持ち越した銘柄(株価を読み込む必要がある銘柄)。株価なしで台帳だけ回して調べる
@@ -164,7 +209,7 @@
       const d = list[i].d; while (i < list.length && list[i].d === d) apply(book, list[i++]);
       book.margin.forEach((L, c) => { if (L.length) out.add(c); }); book.cash.forEach((x, c) => { if (x.qty > 1e-9) out.add(c); });
     }
-    return [...out].sort();
+    return [...out].filter((c) => /^[0-9][0-9A-Z]{3}$/.test(c)).sort(); // 株価を読めるのは国内株(4桁のコード)だけ
   }
   const sortTrades = (rows) => rows.map((t, i) => ({ t, i, o: ORDER[kindOf(t)] ?? 1 })).sort((a, b) => (a.t.d < b.t.d ? -1 : a.t.d > b.t.d ? 1 : a.o - b.o || a.i - b.i)).map((x) => x.t);
 
@@ -172,8 +217,12 @@
   // data = {trades: {rows}, realized: {rows}}, prices = {code: priceSeries(...)}, opt = {exclude: Set(評価から外す銘柄), until: 最終日}
   // 返り値: { dates, total[], realized[], dU[], U[], long[], short[], byCode: Map(code → {realCum[], U[], ...}), names, missing, realizedFrom }
   function build(data, prices = {}, opt = {}) {
-    const trades = data.trades?.rows || [], realizedRows = data.realized?.rows || [];
+    const trades = [...(data.trades?.rows || []), ...(data.us?.rows || []), ...(data.funds?.rows || [])], realizedRows = data.realized?.rows || [];
     const useCsvRealized = realizedRows.length > 0;
+    // 国内株の実現損益 CSV の期間(この期間の国内株は CSV の値、期間の外と米国株・投資信託は取引履歴から計算)
+    const rFrom = data.realized?.from || realizedRows[0]?.d, rTo = data.realized?.to || realizedRows.at(-1)?.d;
+    const csvCovers = (t) => useCsvRealized && !t.mkt && t.d >= rFrom && t.d <= rTo;
+    const counted = useCsvRealized ? realizedRows.map((r) => ({ d: r.d, code: r.code, pl: r.pl })) : [];
     const exclude = opt.exclude || new Set();
     const names = new Map(); [...trades, ...realizedRows].forEach((r) => { if (r.name && !names.has(r.code)) names.set(r.code, r.name); });
     const list = sortTrades(trades);
@@ -204,8 +253,8 @@
     dates.forEach((d, di) => {
       (splitsAt.get(d) || []).forEach(([code, r]) => applySplit(book, code, r));
       while (ti < list.length && list[ti].d <= d) {
-        const t = list[ti++]; const rz = apply(book, t);
-        if (!useCsvRealized && rz) addReal(t.d, t.code, rz);
+        const t = list[ti++]; const { rz, closed } = apply(book, t); cs(t.code); // 損益 0 の銘柄もランキングに出す
+        if (!csvCovers(t)) { if (rz) addReal(t.d, t.code, rz); if (closed) counted.push({ d: t.d, code: t.code, pl: rz }); }
       }
       // 値洗い
       let U = 0, oL = 0, oS = 0; const uByCode = new Map();
@@ -230,15 +279,15 @@
       prevU = U;
     });
     // 決済の回数と勝ち数(実現損益 CSV の行ごと。無ければ取引履歴の返済・売付ごと)
-    const counted = useCsvRealized ? realizedRows.map((r) => ({ d: r.d, code: r.code, pl: r.pl })) : [];
     // 保有中の建玉(最後の日)
     const open = [];
     const lastD = dates.at(-1);
     const lastPx = (code) => { const p = prices[code]; if (!p || !p.rows.length) return null; const r = p.rows.filter((x) => x.d <= lastD).at(-1); return r ? r.c * splitFactor(p.splits, lastD) : null; };
-    book.margin.forEach((L, code) => { [1, -1].forEach((dir) => { const ls = L.filter((x) => x.dir === dir); const q = ls.reduce((s, x) => s + x.qty, 0); if (q > 1e-9) open.push({ code, kind: dir > 0 ? "信用買" : "信用売", qty: q, cost: ls.reduce((s, x) => s + x.qty * x.cost, 0) / q, price: lastPx(code), dir }); }); });
-    book.cash.forEach((c, code) => { if (c.qty > 1e-9) open.push({ code, kind: "現物", qty: c.qty, cost: c.cost, price: lastPx(code), dir: 1 }); });
-    open.forEach((o) => { o.pnl = o.price === null ? null : (o.price - o.cost) * o.qty * o.dir; o.excluded = exclude.has(o.code); });
-    return { ...out, byCode: codeState, names, missing, open, counted, realizedFrom: useCsvRealized ? "csv" : "trades", tradeRows: list, unmatched: book.unmatched };
+    const mktOf = new Map(); trades.forEach((t) => { if (t.mkt) mktOf.set(t.code, t.mkt); });
+    book.margin.forEach((L, code) => { [1, -1].forEach((dir) => { const ls = L.filter((x) => x.dir === dir); const q = ls.reduce((s, x) => s + x.qty, 0); if (q > 1e-9) open.push({ code, kind: `${mktOf.get(code) === "US" ? "米国株 " : ""}${dir > 0 ? "信用買" : "信用売"}`, qty: q, cost: ls.reduce((s, x) => s + x.qty * x.cost, 0) / q, price: lastPx(code), dir, mkt: mktOf.get(code) }); }); });
+    book.cash.forEach((c, code) => { const mk = mktOf.get(code); if (c.qty > 1e-9) open.push({ code, kind: mk === "FUND" ? "投資信託" : mk === "US" ? "米国株(現物)" : "現物", qty: c.qty, cost: c.cost, price: lastPx(code), dir: 1, mkt: mk }); if (c.unknown > 1e-9) open.push({ code, kind: "取得額不明(入庫)", qty: c.unknown, cost: null, price: null, dir: 1, mkt: mk }); });
+    open.forEach((o) => { o.pnl = o.price === null || o.cost === null ? null : (o.price - o.cost) * o.qty * o.dir; o.excluded = exclude.has(o.code); });
+    return { ...out, byCode: codeState, names, missing, open, counted, realizedFrom: useCsvRealized ? "csv" : "trades", realizedRange: useCsvRealized ? [rFrom, rTo] : null, tradeRows: list, unmatched: book.unmatched, unknownCost: book.unknownCost, mktOf };
   }
 
   // 期間 [a, b](dates の添字)の集計。mode: "all"(評価込み)| "realized"(実現のみ)
@@ -265,7 +314,7 @@
       const closes = res.counted.filter((x) => x.code === code && x.d >= from && x.d <= to);
       const trades = res.tradeRows.filter((t) => t.code === code && t.d >= from && t.d <= to).length;
       if (!real && !dU && !trades && !closes.length) return;
-      rows.push({ code, name: res.names.get(code) || "", pnl: real + dU, realized: real, dU, U: st.U[b], closes: closes.length, wins: closes.filter((x) => x.pl > 0).length, trades, missingDays: st.missingDays });
+      rows.push({ code, mkt: res.mktOf?.get(code) || "JP", name: res.names.get(code) || "", pnl: real + dU, realized: real, dU, U: st.U[b], closes: closes.length, wins: closes.filter((x) => x.pl > 0).length, trades, missingDays: st.missingDays });
     });
     return rows;
   }

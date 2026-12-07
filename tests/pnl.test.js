@@ -90,4 +90,37 @@ assert.strictEqual(ps.rows[0].d, "2026-01-09");
 // 売買記録の CSV 読み込み(trades.js)も楽天の取引履歴を読める(口座区分ではなく売買区分で売り買いを決める・現引は飛ばす)
 const tl = T.parseCsv([TH_HEAD, th("2026/1/5", "1111", "信用新規", "買建", "制度", 100, "1,000.0", 0, "-", "-", "0.0"), th("2026/1/7", "1111", "信用返済", "売埋", "制度", 100, "1,100.0", 50, "9,950", "2026/1/5", "1,000.0"), `"2026/2/3","x","4444","銘柄4444","東証","特定","現引","","制度","6ヶ月","100","300.07","0","0","7","-","30,007","2026/2/2","300.0","0","0","7"`].join("\n"));
 assert.deepStrictEqual(tl.map((x) => [x.code, x.side, x.price, x.qty]), [["1111", "buy", 1000, 100], ["1111", "sell", 1100, 100]]);
+
+// 米国株: 円建ての現物(買いは手数料込み、売りは受渡金額)と、ドルで決まる信用(決済日の為替で円に)
+const US = P.parse(["約定日,受渡日,ティッカー,銘柄名,口座,取引区分,売買区分,信用区分,弁済期限,決済通貨,数量［株］,単価［USドル］,約定代金［USドル］,為替レート,手数料［USドル］,税金［USドル］,受渡金額［USドル］,受渡金額［円］",
+  `"2026/1/5","x","NVDA","NVIDIA CORP","特定","現物","買付","-","-","円","2","100.0000","200.00","150.000","1.00","0.10","-","30,165.00"`,
+  `"2026/1/9","x","NVDA","NVIDIA CORP","特定","現物","売付","-","-","ＵＳドル","2","110.0000","220.00","140.000","1.00","0.10","218.90","-"`,
+  `"2026/1/5","x","TSLA","TESLA INC","特定","信用新規","買建","一般","無期限","ＵＳドル","10","200.0000","2,000.00","150.000","2.00","0.20","-","-"`,
+  `"2026/1/9","x","TSLA","TESLA INC","特定","信用返済","売埋","一般","無期限","ＵＳドル","10","210.0000","2,100.00","140.000","2.00","0.20","-","-"`].join("\n"));
+assert.strictEqual(US.type, "us"); assert.strictEqual(US.rows.length, 4); assert.strictEqual(US.rows[0].mkt, "US");
+const resUS = P.build({ us: US }, {}, {});
+const nv = [...resUS.byCode.get("NVDA").real].reduce((s2, x) => s2 + x, 0), ts = [...resUS.byCode.get("TSLA").real].reduce((s2, x) => s2 + x, 0);
+close(nv, 218.9 * 140 - 30165); close(ts, ((210 - 200) * 10 - 2.2 - 2.2) * 140); assert.strictEqual(resUS.unmatched.length, 0); assert.strictEqual(resUS.counted.length, 2);
+assert.deepStrictEqual(P.heldCodes(US.rows), []); // 米国株は株価を読まない
+
+// 投資信託: 買付 → 再投資(分配金の受け取り)→ 一部解約。取得額が分からない入庫を売った分は損益に入れない
+const FU = P.parse(["約定日,受渡日,ファンド名,分配金,口座,取引,買付方法,数量［口］,単価,経費,為替レート,受付金額[現地通貨],受渡金額/(ポイント利用)[円],決済通貨",
+  `"2026/1/5","x","テスト投信","再投資型","特定","買付","通常","10,000","10,000","0","-","-","10,000","円"`,
+  `"2026/1/6","x","テスト投信","再投資型","特定","再投資","","100","10,000","0","-","-","100","円"`,
+  `"2026/1/9","x","テスト投信","再投資型","特定","解約","","5,050","12,000","0","-","-","6,060","円"`,
+  `"2022/3/2","x","移管投信","再投資型","旧NISA","入庫","","1,000","-","0","-","-","-","円"`,
+  `"2026/1/9","x","移管投信","再投資型","旧NISA","売却","","1,000","15,000","0","-","-","1,500","円"`].join("\n"));
+assert.strictEqual(FU.type, "funds"); assert.strictEqual(FU.rows[0].code, "投信:テスト投信");
+const resF = P.build({ funds: FU }, {}, {});
+const tf = [...resF.byCode.get("投信:テスト投信").real].reduce((s2, x) => s2 + x, 0);
+close(tf, 100 + (6060 - 5050)); // 分配金 100 + 解約益(平均取得 1円/口)
+assert.strictEqual(resF.unknownCost.length, 1); close([...resF.byCode.get("投信:移管投信").real].reduce((s2, x) => s2 + x, 0), 0);
+// 保存と読み込み(米国株の項目も戻る)
+const mem2 = { v: null, getItem() { return this.v; }, setItem(k, v) { this.v = v; } };
+P.save({ us: P.merge(null, US, "us.csv"), funds: P.merge(null, FU, "f.csv") }, mem2);
+const back2 = P.load(mem2); assert.strictEqual(back2.us.rows[2].usdPx, 200); assert.strictEqual(back2.funds.rows[3].amount, null); assert.strictEqual(back2.trades, null);
+
+// 実現損益 CSV の期間の外の国内株は取引履歴から計算する(CSV が古くても新しい返済が抜けない)
+const resMix = P.build({ trades: t, realized: P.merge(null, P.parse(RL.split("\n").slice(0, 2).join("\n")), "r") }, prices, { until: "2026-01-09" });
+close(resMix.realized[2], 9950); close(resMix.realized[4], -10000); assert.deepStrictEqual(resMix.realizedRange, ["2026-01-07", "2026-01-07"]);
 console.log("pnl tests: ok");
