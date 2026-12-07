@@ -10,7 +10,7 @@
   <meta name="referrer" content="no-referrer">
   <title>Stock Rank</title>
   <link rel="icon" type="image/png" href="assets/future-sight-logo.png">
-  <link rel="stylesheet" href="assets/css/app.css?v=8e30336731">
+  <link rel="stylesheet" href="assets/css/app.css?v=534afb642a">
   <script src="assets/js/preload.js?v=06519fa1e5"></script>
 </head>
 <body>
@@ -31,6 +31,7 @@
         <a class="nav-item" href="#indicators" data-nav="indicators"><span class="nav-icon">∿</span><span>市場の指標</span></a>
         <a class="nav-item" href="#macro" data-nav="macro"><span class="nav-icon">◇</span><span>マクロ・貿易</span></a>
         <a class="nav-item" href="#schedule" data-nav="schedule"><span class="nav-icon">▤</span><span>スケジュール</span></a>
+        <a class="nav-item" href="#pnl" data-nav="pnl"><span class="nav-icon">¥</span><span>損益</span></a>
         <a class="nav-item" href="#archive" data-nav="archive"><span class="nav-icon">▦</span><span>保存データ</span></a>
         <a class="nav-item" href="#settings" data-nav="settings"><span class="nav-icon">⚙</span><span>設定</span></a>
         <a class="nav-item" href="#about" data-nav="about"><span class="nav-icon">?</span><span>使い方</span></a>
@@ -156,6 +157,12 @@
       <div id="macroBody"></div>
     </section>
 
+    <!-- 損益(楽天証券の CSV) -->
+    <section class="view page" data-view="pnl">
+      <div class="page-head"><p class="eyebrow">PROFIT &amp; LOSS</p><h1>損益</h1><p>楽天証券の「取引履歴」「実現損益」の CSV を読み込むと、銘柄別の損益ランキングと、資産(累計損益)の推移・日々の損益をグラフにします。CSV はこの端末のブラウザだけに保存し、どこにも送りません。</p></div>
+      <div id="pnlBody"></div>
+    </section>
+
     <!-- IRBANK 保存 -->
     <section class="view page" data-view="archive">
       <div class="page-head"><p class="eyebrow">ARCHIVE</p><h1>保存データ(株探・IRBANK)</h1><p>株探・IRBANK の個別ページを、同じパスワードで暗号化してこのリポジトリに保存したもの(2026-10 までの一度きり・もう更新しない)。これからの決算・信用残は stockAI が取得したものを、需給データはこのリポジトリが取得したものを使います(下の「データの分担」)。</p></div>
@@ -241,11 +248,12 @@
   <script src="assets/js/data.js?v=b87820930a"></script>
   <script src="assets/js/indicators.js?v=1f300257a0"></script>
   <script src="assets/js/analytics.js?v=2f0474af72"></script>
-  <script src="assets/js/trades.js?v=215a726e0f"></script>
+  <script src="assets/js/pnl.js?v=15386e823b"></script>
+  <script src="assets/js/trades.js?v=eddecdd517"></script>
   <script src="assets/js/marginmodel.js?v=28469a7938"></script>
   <script src="assets/js/explore.js?v=e48161fdac"></script>
   <script src="assets/js/calendar.js?v=b45de4fd75"></script>
   <script src="assets/js/drawings.js?v=853bb759a2"></script>
-  <script src="assets/js/app.js?v=f16812118b"></script>
+  <script src="assets/js/app.js?v=4998fb190b"></script>
 </body>
 </html>

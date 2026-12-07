@@ -128,7 +128,7 @@
   function route() {
     const h = location.hash.replace(/^#/, "");
     const [view, arg] = h.split("/");
-    const v = ["chart", "rank", "explore", "indicators", "macro", "schedule", "archive", "settings", "about"].includes(view) ? view : "chart";
+    const v = ["chart", "rank", "explore", "indicators", "macro", "schedule", "pnl", "archive", "settings", "about"].includes(view) ? view : "chart";
     S.view = v;
     $$(".view").forEach((el) => el.classList.toggle("active", el.dataset.view === v));
     $$("[data-nav]").forEach((a) => a.classList.toggle("active", a.dataset.nav === v));
@@ -145,6 +145,7 @@
     if (v === "indicators") renderIndicators();
     if (v === "macro") renderMacro();
     if (v === "schedule") renderSchedule();
+    if (v === "pnl") renderPnl();
     if (v === "archive") renderArchive();
     if (v === "settings") renderSettings();
   }
@@ -3081,6 +3082,202 @@
     };
     body.innerHTML = ARCHIVE_SOURCES.map(section).join("") + how;
     $$("[data-arch]", body).forEach((b) => b.addEventListener("click", () => { S.set.bottomTab = "saved"; S.savedSrc = b.dataset.archsrc; S.irPage = null; saveSettings(); goChart(b.dataset.arch); }));
+  }
+
+  // =====================================================================
+  // 損益(楽天証券の取引履歴・実現損益の CSV → 銘柄別の損益ランキング・資産の推移・日々の損益)
+  // CSV はこの端末の localStorage だけに置く(SRPnl.KEY)。計算は assets/js/pnl.js
+  // =====================================================================
+  const PN_DEF = { range: "all", mode: "all", capital: 0, exclude: "", sort: "pnl", showAll: false, loadOpen: false };
+  const PN = Object.assign({}, PN_DEF, LS.get("stockrank-pnl-view", {}));
+  const savePn = () => LS.set("stockrank-pnl-view", { range: PN.range, mode: PN.mode, capital: PN.capital, exclude: PN.exclude, sort: PN.sort, showAll: PN.showAll, loadOpen: PN.loadOpen });
+  let pnlChart = null;
+  const pnlState = { data: null, ver: 0, prices: {}, priceTried: new Set(), res: null, resKey: "" };
+  const yen = (v, sign = true) => { const x = num(v); if (x === null) return "—"; const r = Math.round(x); return `${sign && r > 0 ? "+" : ""}${r.toLocaleString("ja-JP")}`; };
+  const yenCell = (v) => `<span class="${cls(Math.round(num(v) ?? 0))}">${yen(v)}</span>`;
+  const pnlData = () => { if (!pnlState.data) pnlState.data = SRPnl.load(); return pnlState.data; };
+  const pnlExclude = () => new Set(String(PN.exclude || "").split(/[\s,、]+/).map((s) => s.trim().toUpperCase()).filter((s) => /^[0-9][0-9A-Z]{3}$/.test(s)));
+
+  async function importPnlFiles(files) {
+    const data = pnlData(); const msgs = [];
+    for (const f of files) {
+      try {
+        const p = SRPnl.parse(SRPnl.decode(await f.arrayBuffer()));
+        if (!p.rows.length) { msgs.push(`${f.name}: 行がありません`); continue; }
+        data[p.type] = SRPnl.merge(data[p.type], p, f.name);
+        msgs.push(`${p.type === "trades" ? "取引履歴" : "実現損益"} ${p.rows.length}件(${p.from}〜${p.to})${data[p.type].replaced ? `・重なる期間の ${data[p.type].replaced}件を置き換え` : ""}`);
+      } catch (e) { msgs.push(`${f.name}: ${e.message}`); }
+    }
+    if (!SRPnl.save(data)) msgs.push("この端末に保存できませんでした(容量不足かプライベートモード)。このタブを閉じるまでは表示できます");
+    pnlState.ver++; pnlState.res = null; toast(msgs.join(" / ")); renderPnl();
+  }
+  // 引けで持ち越した銘柄の株価を stockAI(Future Sight)のチャートから読む。stockAI の対象外の銘柄は株価なし
+  async function loadPnlPrices(codes, onStep) {
+    const need = codes.filter((c) => !pnlState.priceTried.has(c));
+    let done = 0; const queue = need.slice();
+    const worker = async () => {
+      while (queue.length) {
+        const c = queue.shift(); pnlState.priceTried.add(c);
+        try { const doc = await SRData.chartDoc(c); if (doc) pnlState.prices[c] = SRPnl.priceSeries(SRData.decodeChart(doc)); } catch (e) { console.warn(e); pnlState.priceTried.delete(c); }
+        onStep?.(++done, need.length);
+      }
+    };
+    await Promise.all([worker(), worker(), worker(), worker()]);
+  }
+  function pnlRangeIdx(res) {
+    const dates = res.dates; const last = dates.at(-1); const b = dates.length - 1;
+    const back = (m) => { const t = new Date(`${last}T00:00:00Z`); t.setUTCMonth(t.getUTCMonth() - m); return t.toISOString().slice(0, 10); };
+    const start = { m1: back(1), m3: back(3), m6: back(6), ytd: `${last.slice(0, 4)}-01-01`, y1: back(12), all: "" }[PN.range] ?? "";
+    const a = start ? dates.findIndex((d) => d >= start) : 0;
+    return { a: a < 0 ? b : a, b, start };
+  }
+
+  async function renderPnl() {
+    const body = $("#pnlBody"); const data = pnlData();
+    const has = (x) => !!(x && x.rows && x.rows.length);
+    const fileRow = (type, label, x) => has(x)
+      ? `<tr><th>${label}</th><td>${fmt(x.rows.length)}件</td><td>${esc(x.from)} 〜 ${esc(x.to)}</td><td class="left">${esc((x.files || []).slice(-2).join("、"))}</td><td>${esc(String(x.loadedAt || "").slice(0, 16).replace("T", " "))}</td><td><button type="button" class="link" data-pnl-clear="${type}">消す</button></td></tr>`
+      : `<tr><th>${label}</th><td colspan="4" class="left muted">まだ読み込んでいません</td><td></td></tr>`;
+    const loader = `<section class="panel"><div class="row-head"><h3>CSV の読み込み</h3><small>この端末のブラウザだけに保存し、GitHub などには送りません</small><button type="button" class="link" data-pnl-loadtoggle>${PN.loadOpen || !has(data.trades) ? "たたむ" : "開く"}</button></div>
+      ${PN.loadOpen || !has(data.trades) ? `<label class="pnl-drop" data-pnl-drop><input type="file" accept=".csv,.txt" multiple data-pnl-file hidden><span><b>ここに CSV をドロップ</b>、またはクリックして選ぶ(2つ同時に選べます)</span><small>楽天証券の「取引履歴(国内株式)」tradehistory(JP)_*.csv と「実現損益(国内株式)」realized_pl(JP)_*.csv。種類は中身で自動判定。新しい CSV を足すと、そのファイルの期間だけ置き換え、期間の外の行は残します</small></label>` : ""}
+      <div class="table-wrap"><table class="grid left"><thead><tr><th>種類</th><th>件数</th><th>期間</th><th>ファイル</th><th>読み込んだ日時</th><th></th></tr></thead><tbody>${fileRow("trades", "取引履歴", data.trades)}${fileRow("realized", "実現損益", data.realized)}</tbody></table></div>
+      ${has(data.trades) ? `<div class="set-actions"><button type="button" class="btn" data-pnl-totrades>チャートに売買を表示する(売買記録に取り込む)</button></div>` : ""}</section>`;
+    if (!has(data.trades) && !has(data.realized)) {
+      body.innerHTML = loader + empty("CSV を読み込むと、銘柄別の損益ランキング・資産の推移・日々の損益を出します。取引履歴(建玉の値洗いに使う)と実現損益(証券会社が計算した確定損益)の両方があると正確です。");
+      bindPnl(body); return;
+    }
+    // 株価(引けで持ち越した銘柄だけ)
+    const exclude = pnlExclude();
+    const held = has(data.trades) ? SRPnl.heldCodes(data.trades.rows) : [];
+    const needPrices = held.filter((c) => !pnlState.priceTried.has(c));
+    if (needPrices.length) {
+      body.innerHTML = `${loader}<div class="progress"><i></i><span>株価を読み込み中…</span></div>`; bindPnl(body);
+      const bar = $(".progress i", body), lab = $(".progress span", body);
+      await loadPnlPrices(held, (i, nAll) => { if (bar) bar.style.width = `${(i / nAll) * 100}%`; if (lab) lab.textContent = `株価を読み込み中 ${i}/${nAll}`; });
+      pnlState.res = null;
+      if (S.view !== "pnl") return;
+    }
+    const key = `${pnlState.ver}|${[...exclude].join(",")}|${Object.keys(pnlState.prices).length}`;
+    if (!pnlState.res || pnlState.resKey !== key) { pnlState.res = SRPnl.build(data, pnlState.prices, { exclude }); pnlState.resKey = key; }
+    const res = pnlState.res;
+    if (!res || !res.dates.length) { body.innerHTML = loader + empty("損益を計算できる行がありませんでした。"); bindPnl(body); return; }
+    const mode = has(data.trades) ? PN.mode : "realized";
+    const { a, b } = pnlRangeIdx(res);
+    const sm = SRPnl.summarize(res, a, b, mode);
+    const capital = num(PN.capital) || 0;
+    const ctl = `<div class="pnl-controls">${seg([["m1", "1か月"], ["m3", "3か月"], ["m6", "6か月"], ["ytd", "今年"], ["y1", "1年"], ["all", "全期間"]], PN.range, "pnl-range")}
+      ${has(data.trades) ? seg([["all", "評価損益込み"], ["realized", "実現損益だけ"]], mode, "pnl-mode") : ""}
+      <label title="入金した元本。入れると折れ線が「資産」(元本+累計の損益)になります">元本 <input type="number" step="10000" min="0" value="${capital || ""}" placeholder="0" data-pnl-capital> 円</label>
+      ${has(data.trades) ? `<label title="長期保有の優待株など、評価損益に入れない銘柄(コードを空白区切り)">評価から外す <input type="text" value="${esc(PN.exclude)}" placeholder="例: 9432 9434" data-pnl-exclude></label>` : ""}</div>`;
+    const winRate = sm.winDays + sm.loseDays ? sm.winDays / (sm.winDays + sm.loseDays) : null;
+    const cards = `<div class="cards">
+      <article><span>期間の損益(${mode === "realized" ? "実現" : "評価込み"})</span><strong class="${cls(sm.pnl)}">${yen(sm.pnl)}<small>円</small></strong><em>${esc(res.dates[a])} 〜 ${esc(res.dates[b])}</em></article>
+      <article><span>実現損益</span><strong class="${cls(sm.realized)}">${yen(sm.realized)}<small>円</small></strong><em>${res.realizedFrom === "csv" ? "実現損益 CSV の値(手数料・金利控除後)" : "取引履歴から計算(実現損益 CSV を入れると正確)"}</em></article>
+      ${mode === "realized" ? "" : `<article><span>評価損益の増減</span><strong class="${cls(sm.dU)}">${yen(sm.dU)}<small>円</small></strong><em>期末の含み損益 ${yen(sm.U)} 円</em></article>`}
+      <article><span>勝ち日 / 負け日</span><strong>${sm.winDays}<small>勝</small> ${sm.loseDays}<small>敗</small></strong><em>日次の勝率 ${winRate === null ? "—" : `${(winRate * 100).toFixed(1)}%`}</em></article>
+      <article><span>最大の利益 / 損失(1日)</span><strong><span class="up">${yen(sm.best)}</span></strong><em class="down">${yen(sm.worst)} 円</em></article>
+      <article><span>最大ドローダウン</span><strong class="down">${yen(sm.maxDD)}<small>円</small></strong><em>期間内の累計損益の山から谷まで</em></article></div>`;
+    // 銘柄別ランキング
+    const rk = SRPnl.ranking(res, a, b, mode);
+    const sorters = { pnl: (x, y) => y.pnl - x.pnl, loss: (x, y) => x.pnl - y.pnl, trades: (x, y) => y.trades - x.trades || y.pnl - x.pnl };
+    rk.sort(sorters[PN.sort] || sorters.pnl);
+    const maxAbs = Math.max(1, ...rk.map((r) => Math.abs(r.pnl)));
+    const shown = PN.showAll ? rk : rk.slice(0, 30);
+    const totalWin = rk.filter((r) => r.pnl > 0).length;
+    const nameCell = (r) => { const nm = S.byCode.get(r.code)?.name || r.name; return S.byCode.has(r.code) ? `<button type="button" class="link" data-code="${esc(r.code)}"><b>${esc(r.code)}</b> ${esc(nm)}</button>` : `<b>${esc(r.code)}</b> ${esc(nm)}`; };
+    const rankRows = shown.map((r, i) => `<tr><td>${i + 1}</td><th>${nameCell(r)}${r.missingDays ? ` <span class="chip" title="stockAI に株価が無く、${r.missingDays}日分の持ち越しを取得単価で評価">株価なし</span>` : ""}</th>
+      <td class="pnl-barcell"><span class="pnl-bar ${r.pnl >= 0 ? "pos" : "neg"}" style="width:${(Math.abs(r.pnl) / maxAbs * 100).toFixed(1)}%"></span><b class="${cls(Math.round(r.pnl))}">${yen(r.pnl)}</b></td>
+      <td>${yenCell(r.realized)}</td>${mode === "realized" ? "" : `<td>${yenCell(r.dU)}</td>`}<td>${r.closes || "—"}</td><td>${r.closes ? `${Math.round(r.wins / r.closes * 100)}%` : "—"}</td><td>${r.trades || "—"}</td>${mode === "realized" ? "" : `<td>${Math.abs(r.U) > 0.5 ? yenCell(r.U) : "—"}</td>`}</tr>`).join("");
+    const ranking = `<section class="panel"><div class="row-head"><h3>銘柄別の損益ランキング</h3><small>${rk.length}銘柄(プラス ${totalWin} / マイナス ${rk.length - totalWin})。損益 = 期間内の実現損益${mode === "realized" ? "" : " + 評価損益の増減(期間末 − 期間の初め)"}</small>${seg([["pnl", "利益の大きい順"], ["loss", "損失の大きい順"], ["trades", "約定の多い順"]], PN.sort, "pnl-sort")}<button type="button" class="btn" data-pnl-rankcsv>CSV で保存</button></div>
+      <div class="table-wrap tall"><table class="grid pnl-rank"><thead><tr><th>順位</th><th>銘柄</th><th>損益(円)</th><th>うち実現</th>${mode === "realized" ? "" : "<th>評価の増減</th>"}<th>決済</th><th>勝率</th><th>約定</th>${mode === "realized" ? "" : "<th>期末の含み損益</th>"}</tr></thead><tbody>${rankRows || `<tr><td colspan="9" class="muted">この期間の売買はありません</td></tr>`}</tbody></table></div>
+      ${rk.length > 30 ? `<button type="button" class="link" data-pnl-showall>${PN.showAll ? "上位 30 だけ表示" : `すべて表示(${rk.length}銘柄)`}</button>` : ""}
+      <p class="foot">決済・勝率は実現損益 CSV の行(1回の返済・売却)ごと。約定は取引履歴の行数。</p></section>`;
+    // 保有中
+    const open = res.open.slice().sort((x, y) => (y.price ?? 0) * y.qty - (x.price ?? 0) * x.qty);
+    const openHtml = open.length ? `<section class="panel"><div class="row-head"><h3>保有中の建玉(${esc(res.dates.at(-1))} の終値で評価)</h3><small>取引履歴から作った建玉。CSV の最後の日より後の売買は入っていません</small></div>
+      <div class="table-wrap"><table class="grid"><thead><tr><th>銘柄</th><th>種類</th><th>株数</th><th>平均取得単価</th><th>現在値</th><th>評価額</th><th>含み損益</th></tr></thead><tbody>${open.map((o) => `<tr class="${o.excluded ? "warm" : ""}"><th>${nameCell({ code: o.code, name: res.names.get(o.code) || "" })}${o.excluded ? ' <span class="chip">評価から外す</span>' : ""}</th><td>${esc(o.kind)}</td><td>${fmt(o.qty)}</td><td>${fmtPrice(o.cost)}</td><td>${o.price === null ? "株価なし" : fmtPrice(o.price)}</td><td>${o.price === null ? "—" : fmt(o.price * o.qty)}</td><td>${o.pnl === null ? "—" : yenCell(o.pnl)}</td></tr>`).join("")}</tbody></table></div></section>` : "";
+    // 月別
+    const months = SRPnl.monthly(res, a, b, mode).reverse();
+    const mMax = Math.max(1, ...months.map((m) => Math.abs(m.pnl)));
+    const monthHtml = `<section class="panel"><div class="row-head"><h3>月別の損益</h3></div><div class="table-wrap tall"><table class="grid pnl-rank"><thead><tr><th>月</th><th>損益(円)</th><th>うち実現</th>${mode === "realized" ? "" : "<th>評価の増減</th>"}<th>勝ち日</th><th>負け日</th></tr></thead><tbody>${months.map((m) => `<tr><th>${esc(m.month)}</th><td class="pnl-barcell"><span class="pnl-bar ${m.pnl >= 0 ? "pos" : "neg"}" style="width:${(Math.abs(m.pnl) / mMax * 100).toFixed(1)}%"></span><b class="${cls(Math.round(m.pnl))}">${yen(m.pnl)}</b></td><td>${yenCell(m.realized)}</td>${mode === "realized" ? "" : `<td>${yenCell(m.dU)}</td>`}<td>${m.win}</td><td>${m.lose}</td></tr>`).join("")}</tbody></table></div></section>`;
+    // 注意
+    const miss = [...res.missing.entries()].sort((x, y) => y[1] - x[1]);
+    const notes = `<section class="panel prose"><h3>計算のしかた</h3><ul>
+      <li>日々の損益 = その日の実現損益 + (その日の引けの含み損益 − 前の営業日の引けの含み損益)。含み損益は、取引履歴から作った建玉(信用の買建・売建、現物)をその日の終値で評価します。同じ日の中は「建て・買付」を先に、「返済・売付・現引・現渡」を後に入れます。</li>
+      <li>実現損益は${res.realizedFrom === "csv" ? "実現損益 CSV の値(楽天証券の計算。手数料・金利などを引いた後)を約定日に計上" : "取引履歴から計算(信用は受渡金額、現物は移動平均の取得単価。実現損益 CSV を入れると証券会社の値になります)"}。</li>
+      <li>株価は stockAI(Future Sight)の日足(古い期間は週足)。分割調整済みの終値を当時の値に割り戻し、建玉も権利落ち日に株数を比率倍・単価を比率分の1にします。</li>
+      <li>折れ線は${capital ? `元本 ${fmt(capital)} 円 + 最初からの累計損益(資産)` : "期間の初めを 0 とした累計損益。元本を入れると資産の推移になります"}。入出金・配当金・配当落調整金は CSV に無いので入りません。</li>
+      ${miss.length ? `<li>stockAI に株価が無い銘柄(${miss.length}銘柄)は、持ち越した日を取得単価で評価しています(その日の評価損益は 0、返済した日にまとめて実現損益に入る): ${miss.slice(0, 30).map(([c, n2]) => `${esc(c)} ${esc(res.names.get(c) || "")}(${n2}日)`).join("、")}${miss.length > 30 ? " ほか" : ""}</li>` : ""}
+      ${res.unmatched.length ? `<li class="down">建玉と対応しない返済・売却が ${res.unmatched.length}件ありました(取引履歴の期間より前に建てた分など): ${res.unmatched.slice(0, 10).map((u) => `${esc(u.code)} ${esc(u.what)} ${fmt(u.qty)}株`).join("、")}</li>` : ""}
+    </ul><div class="set-actions"><button type="button" class="btn" data-pnl-dailycsv>日々の損益を CSV で保存</button></div></section>`;
+    body.innerHTML = `${loader}${ctl}${cards}<section class="panel"><div class="row-head"><h3>${capital ? "資産の推移" : "累計損益の推移"}と日々の損益</h3><small>上: ${capital ? "資産(元本 + 累計損益)" : "累計損益"}${mode === "realized" ? "" : "・点線は実現損益だけの累計"} / 下: その日の損益</small></div><div class="pnl-legend" id="pnlLegend"></div><div id="pnlChart" class="pnl-chart"></div></section>${ranking}${openHtml}${monthHtml}${notes}`;
+    bindPnl(body);
+    drawPnlChart(res, a, b, mode, capital);
+    // CSV
+    $$("[data-pnl-rankcsv]", body).forEach((x) => x.addEventListener("click", () => download(`pnl_ranking_${res.dates[a]}_${res.dates[b]}.csv`, [csvLine(["順位", "コード", "銘柄名", "損益", "実現損益", "評価の増減", "決済", "勝ち", "約定", "期末の含み損益"]), ...rk.map((r, i) => csvLine([i + 1, r.code, r.name, Math.round(r.pnl), Math.round(r.realized), Math.round(r.dU), r.closes, r.wins, r.trades, Math.round(r.U)]))].join("\n"))));
+    $$("[data-pnl-dailycsv]", body).forEach((x) => x.addEventListener("click", () => { let cr = 0, ct = 0; download("pnl_daily.csv", [csvLine(["日付", "実現損益", "評価損益の増減", "日次損益", "実現損益の累計", "累計損益", "含み損益", "買い建玉の評価額", "売り建玉の評価額"]), ...res.dates.map((d, i) => { cr += res.realized[i]; ct += res.total[i]; return csvLine([d, Math.round(res.realized[i]), Math.round(res.dU[i]), Math.round(res.total[i]), Math.round(cr), Math.round(ct), Math.round(res.U[i]), Math.round(res.long[i]), Math.round(res.short[i])]); })].join("\n")); }));
+  }
+  function bindPnl(body) {
+    const re = () => { savePn(); renderPnl(); };
+    $$("[data-pnl-file]", body).forEach((inp) => inp.addEventListener("change", () => { if (inp.files.length) importPnlFiles([...inp.files]); }));
+    $$("[data-pnl-drop]", body).forEach((z) => {
+      z.addEventListener("dragover", (e) => { e.preventDefault(); z.classList.add("over"); });
+      z.addEventListener("dragleave", () => z.classList.remove("over"));
+      z.addEventListener("drop", (e) => { e.preventDefault(); z.classList.remove("over"); const fs2 = [...(e.dataTransfer?.files || [])]; if (fs2.length) importPnlFiles(fs2); });
+    });
+    $$("[data-pnl-clear]", body).forEach((x) => x.addEventListener("click", () => {
+      const t = x.dataset.pnlClear; const label = t === "trades" ? "取引履歴" : "実現損益";
+      if (!confirm(`この端末に保存した${label}の CSV を消します。`)) return;
+      const data = pnlData(); data[t] = null; SRPnl.save(data); pnlState.ver++; pnlState.res = null; renderPnl();
+    }));
+    $$("[data-pnl-loadtoggle]", body).forEach((x) => x.addEventListener("click", () => { PN.loadOpen = !PN.loadOpen; re(); }));
+    $$("[data-pnl-totrades]", body).forEach((x) => x.addEventListener("click", () => {
+      const rows = pnlData().trades?.rows || [];
+      const add = rows.map((t, i) => { const side = /買/.test(t.side) ? "buy" : /売/.test(t.side) ? "sell" : null; return side && t.price ? { id: SRTrades.newId(), code: t.code, date: t.d, side, price: t.price, qty: t.qty, note: `${t.kind} ${t.side}`.trim(), seq: i } : null; }).filter(Boolean);
+      const m = SRTrades.mergeTrades(S.trades, add); S.trades = m.list; saveTrades(); toast(`売買記録に ${m.added}件を追加しました(チャートに買・売の印が出ます)`);
+    }));
+    $$("[data-pnl-range]", body).forEach((x) => x.addEventListener("click", () => { PN.range = x.dataset.pnlRange; re(); }));
+    $$("[data-pnl-mode]", body).forEach((x) => x.addEventListener("click", () => { PN.mode = x.dataset.pnlMode; re(); }));
+    $$("[data-pnl-sort]", body).forEach((x) => x.addEventListener("click", () => { PN.sort = x.dataset.pnlSort; re(); }));
+    $$("[data-pnl-showall]", body).forEach((x) => x.addEventListener("click", () => { PN.showAll = !PN.showAll; re(); }));
+    $$("[data-pnl-capital]", body).forEach((x) => x.addEventListener("change", () => { PN.capital = Math.max(0, Number(x.value) || 0); re(); }));
+    $$("[data-pnl-exclude]", body).forEach((x) => x.addEventListener("change", () => { PN.exclude = x.value; re(); }));
+    $$("[data-code]", body).forEach((x) => x.addEventListener("click", () => goChart(x.dataset.code)));
+  }
+  function drawPnlChart(res, a, b, mode, capital) {
+    pnlChart?.remove(); pnlChart = null;
+    const el = $("#pnlChart"); if (!el) return;
+    pnlChart = LW.createChart(el, { autoSize: true, ...chartTheme(), ...PAGE_CHART, localization: { locale: "ja-JP", dateFormat: "yyyy/MM/dd", priceFormatter: (v) => Math.round(v).toLocaleString("ja-JP") } });
+    const up = css("--up") || "#089981", down = css("--down") || "#f23645";
+    // 累計: 元本があれば最初からの累計 + 元本(資産)、無ければ期間の初めを 0 にする
+    let cumT = 0, cumR = 0; const baseT = [], baseR = [];
+    res.dates.forEach((d, i) => { cumT += mode === "realized" ? res.realized[i] : res.total[i]; cumR += res.realized[i]; baseT.push(cumT); baseR.push(cumR); });
+    const offT = capital ? capital : -(a > 0 ? baseT[a - 1] : 0), offR = capital ? capital : -(a > 0 ? baseR[a - 1] : 0);
+    const pts = []; const ptsR = []; const bars = [];
+    for (let i = a; i <= b; i++) {
+      const t = res.dates[i]; const v = mode === "realized" ? res.realized[i] : res.total[i];
+      pts.push({ time: t, value: baseT[i] + offT }); ptsR.push({ time: t, value: baseR[i] + offR });
+      bars.push({ time: t, value: v, color: v >= 0 ? alpha(up, 0.85) : alpha(down, 0.85) });
+    }
+    const main = pnlChart.addSeries(LW.AreaSeries, { lineColor: css("--primary") || "#2962ff", topColor: alpha(css("--primary") || "#2962ff", 0.25), bottomColor: alpha(css("--primary") || "#2962ff", 0.02), lineWidth: 2, title: capital ? "資産" : "累計損益", priceLineVisible: false });
+    main.setData(pts);
+    if (!capital) main.createPriceLine({ price: 0, color: css("--tv-grid2") || "#888", lineStyle: LW.LineStyle.Dashed, lineWidth: 1, axisLabelVisible: false, title: "" });
+    else main.createPriceLine({ price: capital, color: css("--tv-grid2") || "#888", lineStyle: LW.LineStyle.Dashed, lineWidth: 1, axisLabelVisible: true, title: "元本" });
+    let rl = null;
+    if (mode !== "realized") { rl = pnlChart.addSeries(LW.LineSeries, { color: "#ffb300", lineWidth: 1, lineStyle: LW.LineStyle.Dotted, title: "実現の累計", priceLineVisible: false, lastValueVisible: false }); rl.setData(ptsR); }
+    const hist = pnlChart.addSeries(LW.HistogramSeries, { priceLineVisible: false, lastValueVisible: false, title: "その日の損益" }, 1);
+    hist.setData(bars);
+    const panes = pnlChart.panes(); if (panes[0]) panes[0].setStretchFactor(2.2); if (panes[1]) panes[1].setStretchFactor(1);
+    pnlChart.timeScale().fitContent();
+    const legend = $("#pnlLegend");
+    const show = (i) => {
+      if (!legend || i < a || i > b) return;
+      const v = mode === "realized" ? res.realized[i] : res.total[i];
+      legend.innerHTML = `<b>${esc(res.dates[i])}</b> ${capital ? "資産" : "累計"} <b>${fmt(pts[i - a].value)}</b> 円 · その日の損益 <b class="${cls(Math.round(v))}">${yen(v)}</b> 円${mode === "realized" ? "" : `(実現 ${yen(res.realized[i])} / 評価の増減 ${yen(res.dU[i])})· 建玉 買 ${oku(res.long[i])} 売 ${oku(res.short[i])}`}`;
+    };
+    show(b);
+    const idxOf = new Map(res.dates.map((d, i) => [d, i]));
+    pnlChart.subscribeCrosshairMove((param) => { const t = param?.time ? timeKey(param.time) : null; show(t && idxOf.has(t) ? idxOf.get(t) : b); });
   }
 
   boot();

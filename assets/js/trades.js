@@ -45,7 +45,7 @@
     if (hi < 0) throw new Error("見出し(約定日・単価・数量)が見つかりませんでした");
     const h = rows[hi].map((c) => c.trim());
     const col = (re, ex) => h.findIndex((c) => re.test(c) && !(ex && ex.test(c)));
-    const cDate = col(/約定日|取引日|日付/, /受渡/), cCode = col(/銘柄コード|コード/), cName = col(/銘柄/, /コード/), cSide = col(/売買|取引区分|取引|区分/, /日|単価|数量|手数料|税/);
+    const cDate = col(/約定日|取引日|日付/, /受渡/), cCode = col(/銘柄コード|コード/), cName = col(/銘柄/, /コード/), cSide = col(/売買区分/) >= 0 ? col(/売買区分/) : col(/売買|取引区分|取引|区分/, /日|単価|数量|手数料|税|口座/); // 楽天は「口座区分」「取引区分」「売買区分」が並ぶので売買区分を先に探す
     const cPrice = col(/約定単価|単価|約定価格|価格/, /手数料|金額/), cQty = col(/約定数量|数量|株数/, /単価/);
     const out = [];
     rows.slice(hi + 1).forEach((r, i) => {
