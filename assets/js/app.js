@@ -1928,7 +1928,7 @@
   // 実データ(先回り集計): stockAI が JPX 銘柄別信用取引残高(東証・全銘柄・毎営業日・翌営業日 16時に公表)を合計したもの(Future Sight の market.creditMarket)。
   //   金曜申込分の合計は月曜に出るので、公表(火曜)の前日に信用倍率がほぼ分かる。これは集計で、予測ではない。
   // 予測: その日の制度信用(日証金。翌営業日の昼まで)と前の営業日までの合計から出す値(SRMargin.ratioForecasts。2026-11-19 から分けて表示)
-  const RM = { chart: null };
+  const RM = { chart: null, basis: LS.get("stockrank-ratio-basis", "sh") === "amt" ? "amt" : "sh" };
   async function drawRatioModel() {
     const box = $("#rankRatio"); if (!box) return;
     await marketCredit().catch(() => null);
@@ -1963,6 +1963,14 @@
     const r3 = (v) => (num(v) === null ? "—" : v.toFixed(2));
     const pctE = (v) => (num(v) === null ? "—" : `${v >= 0 ? "+" : ""}${(v * 100).toFixed(3)}%`);
     const sus = cm.daily.filter((r) => r.suspect).map((r) => r.date);
+    // 表は株数ベース / 金額ベースを右上のボタンで切り替える(2026-12-09。選んだ方は端末に保存)
+    const rmTable = () => {
+      const A = RM.basis === "amt"; const F = A ? { fc: "fcAmt", lo: "loAmt", hi: "hiAmt", act: "actualAmt", off: "offAmt" } : { fc: "fc", lo: "lo", hi: "hi", act: "actual", off: "off" };
+      const x = (v) => (num(v) === null ? "—" : `${v.toFixed(2)}倍`);
+      return `<table class="grid"><thead><tr><th>申込日</th><th class="col-fc">予測<br><small>${A ? "金額" : "株数"}</small></th><th class="col-fc">元にした情報</th><th class="col-fc">95% の幅</th><th class="col-act">実データ(先回り集計)<br><small>${A ? "金額" : "株数"}</small></th><th class="col-act">判明</th><th>公表値<br><small>${A ? "金額" : "株数"}</small></th><th>予測 − 実データ</th></tr></thead><tbody>
+        ${fcRows.slice().reverse().slice(0, 32).map((r) => `<tr class="${r.off !== null ? "sel" : ""}"><th>${esc(r.date)}${r.date === todayD ? " <small>今日</small>" : ""}</th><td class="col-fc">${r.fc === null ? "—" : x(r[F.fc])}</td><td class="col-fc"><small>${r.base ? (r.used === "jsf" ? `合計 ${esc(r.base.slice(5))} + 日証金 ${esc(r.jsfTo.slice(5))}` : `合計 ${esc(r.base.slice(5))} のまま`) : "—"}</small></td><td class="col-fc"><small>${num(r[F.lo]) === null ? "—" : `${r[F.lo].toFixed(2)}〜${r[F.hi].toFixed(2)}`}</small></td><td class="col-act">${r.actual === null ? '<span class="muted">未判明</span>' : x(r[F.act])}</td><td class="col-act"><small>${esc(r.actualAt || "")}</small></td><td>${r.off === null ? "" : `${x(r[F.off])}<small>${esc(r.offAt || "")}</small>`}</td><td>${sgn(r[F.fc], r[F.act])}</td></tr>`).join("")}
+      </tbody></table>`;
+    };
     box.innerHTML = `<section class="panel">${head}
       <div class="cards">
         <article><span>最新の公表値</span><strong>${lastOff ? r3(lastOff.buy / lastOff.sell) : "—"}<small>倍(株数)</small></strong><em>金額ベース ${lastOff && num(lastOff.buyAmount) !== null && num(lastOff.sellAmount) ? (lastOff.buyAmount / lastOff.sellAmount).toFixed(2) : "—"}倍 · ${esc(lastOff?.date || "")} 申込分 · 買残 ${lastOff ? (lastOff.buy / 1e8).toFixed(2) : "—"}億株・売残 ${lastOff ? (lastOff.sell / 1e8).toFixed(2) : "—"}億株</em></article>
@@ -1975,11 +1983,8 @@
         <article class="is-actual"><span>先回り集計の精度(金曜の合計 → 公表値)</span><strong>${chk.mae === null ? "—" : chk.mae.toFixed(3)}<small>倍</small></strong><em>平均の差(${chk.weeks.length}週)。同じ金曜の残高の集計なので一致するのが当然で、予測の精度ではありません。前回の公表値のままなら ${chk.maeNaive === null ? "—" : chk.maeNaive.toFixed(2)}倍</em></article>
       </div>
       <div id="rmChart" class="mini-chart"></div>
-      <div class="row-head"><h3>信用倍率: 予測と実データ(株数ベース・金額ベース)</h3><small><b class="tag-fc">予測</b> = その日の制度信用(日証金の融資残・貸株残。翌営業日の昼までに出る)と、前の営業日までの全銘柄の合計から出した値。その日の全銘柄の合計(16時)より先に分かる。<b class="tag-act">実データ</b> = その日の全銘柄の合計(翌営業日の16時に判明。金曜の分は公表値の前日に分かる先回り集計)。網掛けは公表値のある金曜申込分</small></div>
-      <div class="table-wrap"><table class="grid"><thead><tr><th rowspan="2">申込日</th><th class="col-fc" colspan="2">予測</th><th class="col-fc" rowspan="2">元にした情報</th><th class="col-fc" rowspan="2">95% の幅<br><small>株数</small></th><th class="col-act" colspan="2">実データ(先回り集計)</th><th class="col-act" rowspan="2">判明</th><th colspan="2">公表値</th><th colspan="2">予測 − 実データ</th></tr>
-        <tr><th class="col-fc">株数</th><th class="col-fc"><small>金額</small></th><th class="col-act">株数</th><th class="col-act"><small>金額</small></th><th>株数</th><th><small>金額</small></th><th>株数</th><th><small>金額</small></th></tr></thead><tbody>
-        ${fcRows.slice().reverse().slice(0, 32).map((r) => `<tr class="${r.off !== null ? "sel" : ""}"><th>${esc(r.date)}${r.date === todayD ? " <small>今日</small>" : ""}</th><td class="col-fc">${r.fc === null ? "—" : `${r.fc.toFixed(2)}倍`}</td><td class="col-fc"><small class="muted">${amtTxt(r.fcAmt)}</small></td><td class="col-fc"><small>${r.base ? (r.used === "jsf" ? `合計 ${esc(r.base.slice(5))} + 日証金 ${esc(r.jsfTo.slice(5))}` : `合計 ${esc(r.base.slice(5))} のまま`) : "—"}</small></td><td class="col-fc"><small>${r.lo === null ? "—" : `${r.lo.toFixed(2)}〜${r.hi.toFixed(2)}`}</small></td><td class="col-act">${r.actual === null ? '<span class="muted">未判明</span>' : `${r.actual.toFixed(2)}倍`}</td><td class="col-act"><small class="muted">${r.actual === null ? "" : amtTxt(r.actualAmt)}</small></td><td class="col-act"><small>${esc(r.actualAt || "")}</small></td><td>${r.off === null ? "" : `${r.off.toFixed(2)}倍<small>${esc(r.offAt || "")}</small>`}</td><td><small class="muted">${r.off === null ? "" : amtTxt(r.offAmt)}</small></td><td>${sgn(r.fc, r.actual)}</td><td><small class="muted">${sgn(r.fcAmt, r.actualAmt)}</small></td></tr>`).join("")}
-      </tbody></table></div>
+      <div class="row-head"><h3>信用倍率: 予測と実データ</h3><small><b class="tag-fc">予測</b> = その日の制度信用(日証金の融資残・貸株残。翌営業日の昼までに出る)と、前の営業日までの全銘柄の合計から出した値。その日の全銘柄の合計(16時)より先に分かる。<b class="tag-act">実データ</b> = その日の全銘柄の合計(翌営業日の16時に判明。金曜の分は公表値の前日に分かる先回り集計)。網掛けは公表値のある金曜申込分</small><div class="seg rm-basis" role="group" aria-label="信用倍率の計算の仕方">${[["sh", "株数ベース"], ["amt", "金額ベース"]].map(([k, l]) => `<button type="button" data-rm-basis="${k}" class="${k === RM.basis ? "active" : ""}" aria-pressed="${k === RM.basis}">${l}</button>`).join("")}</div></div>
+      <div class="table-wrap" id="rmTable">${rmTable()}</div>
       <div class="row-head"><h3>信用評価損益率: 毎日の推定</h3><small>各日の値は、その日より前の申込日の公表値と、その日の全銘柄の約定金額ベースの変化から(全銘柄の合計と同じく翌営業日に分かる)</small></div>
       <div class="table-wrap"><table class="grid"><thead><tr><th>申込日</th><th>評価損益率の推定</th><th>公表値</th><th>元にした公表値</th><th>b</th></tr></thead><tbody>
         ${dEst.filter((r) => r.pl !== null || r.plOff !== null).reverse().slice(0, 30).map((r) => `<tr class="${r.plOff !== null ? "sel" : ""}"><th>${esc(r.date)}</th><td class="${cls(r.pl)}">${r.pl === null ? "—" : pct2(r.pl)}</td><td>${r.plOff === null ? "" : pct2(r.plOff)}</td><td>${r.anchor ? `${esc(r.anchor)}(${pct2(r.anchorY)})` : "—"}</td><td>${r.b === null ? "—" : r.b.toFixed(2)}</td></tr>`).join("")}
@@ -1995,6 +2000,11 @@
         週の途中の推定は「今の値のまま」で、幅は過去の同じ日数の動き(信用倍率の対数の変化)から付けています。${sus.length ? `次の日は JPX が集計ミスのある値をそのまま公表しているため使っていません: ${sus.map(esc).join("、")}。` : ""}
         <b>株数ベースと金額ベース</b>: 株数ベース = 買残株数 ÷ 売残株数(JPX の「信用倍率」・個別銘柄の信用倍率と同じ)。金額ベース = 買残金額 ÷ 売残金額(金額は約定ベース。信用倍率を金額で出しているサイトもあるので、数字が合わないときはどちらかを確認)。売り方の平均単価のほうが高い(値がさ株に空売りが多い)ため、金額ベースは株数ベースより低く出ます。金額ベースの実データは全銘柄の金額の合計 × 比(公表値の金額 ÷ 合計)、予測は株数ベースの予測 × 元の日の(金額の倍率 ÷ 株数の倍率)です(日証金は株数だけなので、平均単価の比は元の日のままとみなしています)。
         元データ: ${esc(cm.source || "")}(stockAI の scripts/build_margin_market.py)。</p></section>`;
+    $$("[data-rm-basis]", box).forEach((b) => b.addEventListener("click", () => {
+      RM.basis = b.dataset.rmBasis; LS.set("stockrank-ratio-basis", RM.basis);
+      $$("[data-rm-basis]", box).forEach((x) => { const on = x.dataset.rmBasis === RM.basis; x.classList.toggle("active", on); x.setAttribute("aria-pressed", String(on)); });
+      const tw = $("#rmTable", box); if (tw) tw.innerHTML = rmTable();
+    }));
     RM.chart?.remove(); RM.chart = null;
     const el = $("#rmChart"); if (!el) return;
     RM.chart = LW.createChart(el, { autoSize: true, ...chartTheme(), ...PAGE_CHART, localization: { locale: "ja-JP", dateFormat: "yyyy/MM/dd" } });

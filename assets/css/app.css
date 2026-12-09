@@ -260,6 +260,7 @@ html[data-fs-theme="dark"] .seg button.active, html[data-fs-theme="earth"] .seg 
 .tag { font-style: normal; display: inline-block; padding: 0 4px; margin-right: 4px; border-radius: 3px; background: var(--warn); color: #000; font-size: 10px; }
 .row-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 14px 0 8px; }
 .row-head h3 { margin: 0; font-size: 14px; }
+.row-head .rm-basis { margin-left: auto; flex: none; }
 .foot { color: var(--muted); font-size: 12px; margin: 8px 0; }
 .empty { padding: 28px; text-align: center; color: var(--muted); border: 1px dashed var(--line-strong); border-radius: 14px; margin: 10px 0; }
 .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin: 6px 0 12px; }
