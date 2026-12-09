@@ -170,7 +170,7 @@ w("market", {"generatedAt": "2026-10-25T22:00:00+09:00",
              "flows": {"weeks": [{"weekEnd": "2026-10-09", "availableFrom": "2026-10-16", "foreigners": -1234.5, "individuals": 987.0, "proprietary": 100.0, "total": -50.0, "totalValue": 900000.0}], "unit": "億円(差引き=買い−売り)", "source": "JPX 投資部門別"},
              # 全銘柄の信用残の毎日の合計(stockAI の build_margin_market.py の形)。値は tests/fixtures の実データ
              "creditMarket": {"source": "JPX 銘柄別信用取引残高(東証・全銘柄・毎営業日)の合計。金額は約定ベース",
-                              "daily": [{**r, "buy_val": r["buy_sh"] * 1780.0, "n_issues": 4217, "n_priced": 586, "cov_buy_share": 0.7} for r in FX["daily"]],
+                              "daily": [{**r, "buy_val": r["buy_sh"] * 1780.0, "sell_val": r["sell_sh"] * 2250.0, "n_issues": 4217, "n_priced": 586, "cov_buy_share": 0.7} for r in FX["daily"]],
                               "nowcast": [{"madeAt": "2026-10-27T17:30:00+09:00", "basisDate": "2026-10-26", "targetDate": "2026-10-30", "ratio": 9.69, "pl": -13.9, "method": "テスト"},
                                           {"madeAt": "2026-11-11T02:00:15+09:00", "basisDate": "2026-11-09", "targetDate": "2026-11-13", "ratio": 9.9546, "pl": -19.68, "method": "テスト"}]}})
 # 日証金の合計(テスト用): 全銘柄の合計の変化の半分 + 雑音。10/13 から(実際の取得開始に近い)
@@ -180,5 +180,5 @@ JSF = [{"date": r["date"], "loan": 0, "lend": 0, "n": 400, "dLoan": (0.5 * math.
 # 自分のデータ(stock_rank の data/inst/market)。3つ目の引数にフォルダを渡したときだけ作る
 if len(sys.argv) > 3:
     own = Path(sys.argv[3]); (own / "data" / "inst").mkdir(parents=True, exist_ok=True)
-    (own / "data" / "inst" / "market.json.enc").write_bytes(encrypt_json({"updatedAt": "2026-11-10T19:13:00+09:00", "margin": [{**o, "ratio": o["buy"] / o["sell"]} for o in FX["official"]], "marginSource": "JPX 信用取引現在高(テスト)", "jsfTotals": JSF}, key))
+    (own / "data" / "inst" / "market.json.enc").write_bytes(encrypt_json({"updatedAt": "2026-11-10T19:13:00+09:00", "margin": [{**o, "ratio": o["buy"] / o["sell"], "buyAmount": o["buy"] * 1781.0, "sellAmount": o["sell"] * 2251.0} for o in FX["official"]], "marginSource": "JPX 信用取引現在高(テスト)", "jsfTotals": JSF}, key))
 print(f"mock data: {len(STOCKS)} stocks → {out}")

@@ -200,6 +200,7 @@
   //   前の日の合計 × exp(β × 日証金の合計の変化(対数))。β は、それまでに分かっていた日どうしの関係から最小二乗で(原点を通る)。
   //   日証金の値がまだ無い日・β を決めるだけの日数が無い日は「前の日の合計のまま」。幅は当てはめの残差と、日証金の無い日数ぶんの過去の動きから。
   // 実データ = その日 D の全銘柄の合計 × 比(D の翌営業日 16時に分かる。金曜の分は月曜 = 公表値の前日に分かる「先回り集計」)。予測ではない
+  // 株数ベース(fc / actual / off)が主。金額ベース(fcAmt / actualAmt / offAmt。買残金額 ÷ 売残金額、約定ベース)も並べて出す(2026-12-09)
   // days: 予測を出す日(過去の営業日に加えて、今日・今週の金曜など)。jsf: inst/market の jsfTotals([{date, dLoan, dLend}])
   // isBiz: 休場日を知っている営業日の判定(app の SRCal.makeBizCal)。無ければ平日を営業日とする
   function ratioForecasts(daily, official, days, isBiz, jsf) {
@@ -227,6 +228,13 @@
       const w = off.filter((o) => dm.has(o.date) && known(o.date));
       return { fb: median(w.map((o) => o.buy / dm.get(o.date).buy_sh)) ?? 1, fs: median(w.map((o) => o.sell / dm.get(o.date).sell_sh)) ?? 1, n: w.length };
     };
+    // 金額ベース(2026-12-09): 買残金額 ÷ 売残金額。JPX の公表値も全銘柄の PDF も金額は約定ベース。比の取り方は株数と同じ
+    const hasAmt = (r) => r && fin(r.buy_val) && fin(r.sell_val) && r.sell_val > 0;
+    const factorsAmt = (known) => {
+      const w = off.filter((o) => fin(o.buyAmount) && fin(o.sellAmount) && o.sellAmount > 0 && hasAmt(dm.get(o.date)) && known(o.date));
+      return { fb: median(w.map((o) => o.buyAmount / dm.get(o.date).buy_val)) ?? 1, fs: median(w.map((o) => o.sellAmount / dm.get(o.date).sell_val)) ?? 1, n: w.length };
+    };
+    const amtOf = (r, f) => (hasAmt(r) ? (r.buy_val * f.fb) / (r.sell_val * f.fs) : null);
     const sdOf = (k, upto) => { if (!k) return 0; const s = lr.filter((x) => x.d <= upto); const ch = []; for (let i = k; i < s.length; i++) ch.push(s[i].v - s[i - k].v); if (ch.length < 5) return null; const md = median(ch); return 1.4826 * median(ch.map((x) => Math.abs(x - md))); };
     // a より後で b まで(a < 日付 ≤ b)の日証金の変化の合計。日証金に a の日があり、途中の変化がすべてそろっているときだけ
     const jsfChange = (a, b) => {
@@ -260,14 +268,21 @@
         const rem = sdOf(bdBetween(c.to, D), base.date); sd = rem === null ? null : Math.sqrt(beta.sd ** 2 * c.steps + rem ** 2);
       }
       const half = sd === null ? null : 1.96 * sd;
-      return { fc: v, lo: half === null ? null : v * Math.exp(-half), hi: half === null ? null : v * Math.exp(half), base: base.date, gap, used, jsfTo, beta, fcNaive: naive };
+      const lo = half === null ? null : v * Math.exp(-half), hi = half === null ? null : v * Math.exp(half);
+      // 金額ベースの予測 = 株数ベースの予測 × 元の日の (金額の倍率 ÷ 株数の倍率)。
+      //   日証金は株数だけなので、売り方・買い方の平均の約定単価の比は元の日のまま動かないとみなす(約定ベースなので新しい建玉の分しか変わらない)
+      const nA = amtOf(base, factorsAmt((F) => pubOff(F) <= D)); const k = nA === null ? null : nA / naive;
+      return { fc: v, lo, hi, base: base.date, gap, used, jsfTo, beta, fcNaive: naive,
+        fcAmt: k === null ? null : v * k, loAmt: k === null || lo === null ? null : lo * k, hiAmt: k === null || hi === null ? null : hi * k };
     };
     const set = [...new Set([...dd.map((r) => r.date), ...(days || [])])].sort();
     return set.map((D) => {
       const r = dm.get(D); const o = offBy.get(D);
       const fa = factors((F) => F < D); // 実データの比は、その週より前の週の公表値から(先を見ない。dailyEstimates と同じ)
       const actual = r ? (r.buy_sh * fa.fb) / (r.sell_sh * fa.fs) : null;
-      return { date: D, ...(forecast(D) || { fc: null, lo: null, hi: null, base: null, gap: null, used: null, jsfTo: null, beta: null, fcNaive: null }), actual, actualAt: r ? pubDaily.get(D) : null, off: o ? o.buy / o.sell : null, offAt: o ? pubOff(D) : null, offDue: pubOff(D) };
+      const actualAmt = r ? amtOf(r, factorsAmt((F) => F < D)) : null;
+      const offAmt = o && fin(o.buyAmount) && fin(o.sellAmount) && o.sellAmount > 0 ? o.buyAmount / o.sellAmount : null;
+      return { date: D, ...(forecast(D) || { fc: null, lo: null, hi: null, base: null, gap: null, used: null, jsfTo: null, beta: null, fcNaive: null, fcAmt: null, loAmt: null, hiAmt: null }), actual, actualAmt, actualAt: r ? pubDaily.get(D) : null, off: o ? o.buy / o.sell : null, offAmt, offAt: o ? pubOff(D) : null, offDue: pubOff(D) };
     });
   }
   // 全銘柄の約定金額ベースの評価損益率(つないだ系列)を、日付 → {x} で引けるようにする

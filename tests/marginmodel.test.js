@@ -115,5 +115,18 @@ console.log("marginmodel (毎日) ok");
   const jsfB = jsf.map((r) => (r.date > D ? { ...r, dLoan: 9 } : r));
   const offB = fx.official.map((o) => (M.friday(o.date) >= M.friday(D) ? { ...o, buy: o.buy * 3 } : o));
   assert.strictEqual(M.ratioForecasts(broken, offB, [], undefined, jsfB).find((r) => r.date === D).fc, a.fc);
+  // 金額ベース(2026-12-09): 金額が無ければ null。平均単価の比が一定なら、金額の倍率 = 株数の倍率 × 比 になる(予測・実データ・公表値とも)
+  assert.strictEqual(row("2026-10-30").actualAmt, null); assert.strictEqual(row("2026-10-30").offAmt, null); assert.strictEqual(row("2026-11-10").fcAmt, null);
+  const pB = 1600, pS = 2050, kk = pB / pS;
+  const dA = fx.daily.map((r) => ({ ...r, buy_val: r.buy_sh * pB, sell_val: r.sell_sh * pS }));
+  const oA = fx.official.map((o) => ({ ...o, buyAmount: o.buy * pB, sellAmount: o.sell * pS }));
+  const fA = M.ratioForecasts(dA, oA, ["2026-11-10"], undefined, jsf);
+  fA.forEach((r) => {
+    if (r.actual !== null) assert.ok(Math.abs(r.actualAmt / (r.actual * kk) - 1) < 1e-9, r.date);
+    if (r.off !== null) assert.ok(Math.abs(r.offAmt / (r.off * kk) - 1) < 1e-12, r.date);
+    if (r.fc !== null) { assert.ok(Math.abs(r.fcAmt / (r.fc * kk) - 1) < 1e-9, r.date); if (r.lo !== null) assert.ok(Math.abs(r.loAmt / (r.lo * kk) - 1) < 1e-9 && Math.abs(r.hiAmt / (r.hi * kk) - 1) < 1e-9); }
+  });
+  // 株数ベースの値は金額の有無で変わらない
+  fA.forEach((r) => { const b = fj.find((x) => x.date === r.date); if (b) { assert.strictEqual(r.fc, b.fc); assert.strictEqual(r.actual, b.actual); } });
   console.log("ratioForecasts ok");
 }
