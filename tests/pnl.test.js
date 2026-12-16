@@ -99,6 +99,8 @@ const US = P.parse(["約定日,受渡日,ティッカー,銘柄名,口座,取引
   `"2026/1/9","x","TSLA","TESLA INC","特定","信用返済","売埋","一般","無期限","ＵＳドル","10","210.0000","2,100.00","140.000","2.00","0.20","-","-"`].join("\n"));
 assert.strictEqual(US.type, "us"); assert.strictEqual(US.rows.length, 4); assert.strictEqual(US.rows[0].mkt, "US");
 const resUS = P.build({ us: US }, {}, {});
+const US_TEXT_SELL_ONLY = ["約定日,受渡日,ティッカー,銘柄名,口座,取引区分,売買区分,信用区分,弁済期限,決済通貨,数量［株］,単価［USドル］,約定代金［USドル］,為替レート,手数料［USドル］,税金［USドル］,受渡金額［USドル］,受渡金額［円］",
+  `"2026/1/9","x","NVDA","NVIDIA CORP","特定","現物","売付","-","-","ＵＳドル","2","110.0000","220.00","140.000","1.00","0.10","218.90","-"`].join("\n");
 const nv = [...resUS.byCode.get("NVDA").real].reduce((s2, x) => s2 + x, 0), ts = [...resUS.byCode.get("TSLA").real].reduce((s2, x) => s2 + x, 0);
 close(nv, 218.9 * 140 - 30165); close(ts, ((210 - 200) * 10 - 2.2 - 2.2) * 140); assert.strictEqual(resUS.unmatched.length, 0); assert.strictEqual(resUS.counted.length, 2);
 assert.deepStrictEqual(P.heldCodes(US.rows), []); // 米国株は株価を読まない
@@ -123,4 +125,56 @@ const back2 = P.load(mem2); assert.strictEqual(back2.us.rows[2].usdPx, 200); ass
 // 実現損益 CSV の期間の外の国内株は取引履歴から計算する(CSV が古くても新しい返済が抜けない)
 const resMix = P.build({ trades: t, realized: P.merge(null, P.parse(RL.split("\n").slice(0, 2).join("\n")), "r") }, prices, { until: "2026-01-09" });
 close(resMix.realized[2], 9950); close(resMix.realized[4], -10000); assert.deepStrictEqual(resMix.realizedRange, ["2026-01-07", "2026-01-07"]);
+// 投資信託の値洗い: 単価(1万口あたりの基準価額)× 1/10000 を1口の値にし、売買の無い日は直前の値。手入力の基準価額も入る
+{
+  const fp = P.fundPrices(FU.rows);
+  close(fp["投信:テスト投信"].unit, 1e-4); assert.deepStrictEqual(fp["投信:テスト投信"].rows.map((r) => r.d), ["2026-01-05", "2026-01-06", "2026-01-09"]);
+  close(fp["投信:テスト投信"].rows[2].c, 1.2);
+  // 1/9 の解約まで: 1/5 買付 10000口 @1.0、1/6 再投資 100口 @1.0(含み 0)、1/9 基準価額 1.2 で 5050口解約 → 残り 5050口の含み (1.2−1.0)×5050
+  close(resF.U[resF.dates.indexOf("2026-01-09")], (1.2 - 1) * 5050);
+  const o = resF.open.find((x) => x.code === "投信:テスト投信"); close(o.price, 1.2); close(o.pnl, (1.2 - 1) * 5050);
+  // 手入力: 1/12 に 13,000 → 含み (1.3−1.0)×5050、1/12 の日次損益は (1.3−1.2)×5050
+  const resN = P.build({ funds: FU }, {}, { navs: { "投信:テスト投信": { d: "2026-01-12", nav: 13000 } } });
+  assert.strictEqual(resN.dates.at(-1), "2026-01-12"); close(resN.total.at(-1), 0.1 * 5050); close(resN.funds.get("投信:テスト投信").lastNav, 13000);
+}
+
+// 米国株の実現損益 CSV: その期間の米国株は CSV の値(取引履歴の計算は使わない)。取得が履歴より前の売りは警告しない
+{
+  const RU = P.parse(["約定日,受渡日,ティッカーコード,銘柄名,取引,口座,数量[株],売却/決済単価[USドル],売却/決済額[円],平均取得価額[円],実現損益[円]",
+    `"2026/01/09","2026/01/13","NVDA","エヌビディア","売付","特定","2","110.0000","30,646","15,082.5000","481"`,
+    `"2026/01/09","2026/01/13","TSLA","テスラ","売埋","特定","10","210.0000","294,000","28,000.0000","1,234"`,
+    `"2026/01/08","2026/01/12","AMD","AMD","売付","NISA成長投資枠","1","100.0000","14,000","15,000.0000","-1,000"`].join("\n"));
+  assert.strictEqual(RU.type, "realizedUS"); assert.strictEqual(RU.rows.length, 3); assert.strictEqual(RU.rows[0].code, "NVDA"); assert.strictEqual(RU.rows[1].pl, 1234);
+  const usOnlySell = P.parse(US_TEXT_SELL_ONLY);
+  const r2 = P.build({ us: P.merge(null, US, "u"), realizedUS: P.merge(null, RU, "ru") }, {}, {});
+  close([...r2.byCode.get("NVDA").real].reduce((a, x) => a + x, 0), 481); close([...r2.byCode.get("TSLA").real].reduce((a, x) => a + x, 0), 1234);
+  close([...r2.byCode.get("AMD").real].reduce((a, x) => a + x, 0), -1000); assert.strictEqual(r2.mktOf.get("AMD"), "US");
+  assert.deepStrictEqual(r2.realizedRangeUS, ["2026-01-08", "2026-01-09"]); assert.strictEqual(r2.counted.length, 3);
+  const r3 = P.build({ us: usOnlySell, realizedUS: P.merge(null, RU, "ru") }, {}, {});
+  assert.strictEqual(r3.unmatched.length, 0); assert.strictEqual(r3.coveredUnmatched.length, 1);
+  // 保存と読み込み
+  const mem3 = { v: null, getItem() { return this.v; }, setItem(k, v) { this.v = v; } };
+  P.save({ realizedUS: P.merge(null, RU, "ru") }, mem3); assert.strictEqual(P.load(mem3).realizedUS.rows[0].mkt, "US");
+}
+
+// 先物の年間損益 CSV: 最初の読み込みは日付の分からない分、2回目からは差をその日の実現損益に
+{
+  const fut = (pl225, plFx) => ["年間損益計算・確定申告サポート(先物(FX、CFD、バイナリー含む))", "", "表示中条件", "2026年（2026年1月1日～12月31日）", "",
+    "年間損益合計", "差金決済に係る利益又は損失の額,委託手数料,消費税,経費合計,所得金額（差損益）", `"0","0","0","0","0"`, "",
+    "商品別明細", "商品区分,種類,決済年月日,決済数量(強制決済含む),決済方法,差金決済に係る利益又は損失の額,委託手数料,消費税,経費合計,所得金額（差損益）",
+    `"FX","外国為替証拠金",2026.1.1 ～ 12.31," "," ","${plFx}","0","0","0","${plFx}"`,
+    `"先物","日経225先物",2026.1.1 ～ 12.31,"161","仕切","${pl225 + 3542}","3,220","322","3,542","${pl225}"`].join("\n");
+  const f1 = P.parse(fut(97908, -1223), "FuturesFxTaxReturn20261216.csv");
+  assert.strictEqual(f1.type, "futures"); assert.strictEqual(f1.from, "2026-12-16"); assert.strictEqual(f1.rows[0].year, "2026");
+  const it = f1.rows[0].items.find((x) => x.name === "日経225先物"); assert.strictEqual(it.pl, 97908); assert.strictEqual(it.fees, 3542); assert.strictEqual(it.qty, 161);
+  let fd = P.merge(null, f1, "a");
+  const only1 = P.build({ futures: fd }, {}, {}); assert.strictEqual(only1.dates.length, 0); close(only1.futures[0].last.total, 96685); close(only1.futures[0].dated, 0);
+  fd = P.merge(fd, P.parse(fut(120000, -1223), "FuturesFxTaxReturn20261218.csv"), "b");
+  const two = P.build({ futures: fd }, {}, {});
+  assert.deepStrictEqual(two.dates, ["2026-12-18"]); close(two.realized[0], 120000 - 97908); close(two.futures[0].dated, 120000 - 97908);
+  assert.strictEqual(two.mktOf.get("先物:日経225先物"), "FUT");
+  // 同じ日のファイルは置き換え
+  fd = P.merge(fd, P.parse(fut(125000, -1223), "FuturesFxTaxReturn20261218.csv"), "c"); assert.strictEqual(fd.rows.length, 2);
+  const mem4 = { v: null, getItem() { return this.v; }, setItem(k, v) { this.v = v; } }; P.save({ futures: fd }, mem4); assert.strictEqual(P.load(mem4).futures.rows[1].items[1].pl, 125000);
+}
 console.log("pnl tests: ok");

@@ -30,13 +30,21 @@
     out.push(cur); return out.map((c) => c.trim());
   }
   // 種類の判定: 取引履歴(取引区分・売買区分・建単価の列がある)/ 実現損益(実現損益の列がある)
-  function parse(text) {
-    const rows = String(text || "").replace(/^﻿/, "").split(/\r?\n/).filter((l) => l.trim()).map(splitLine);
+  function parse(text, fileName = "") {
+    const src = String(text || "").replace(/^﻿/, "");
+    if (/年間損益/.test(src) && /商品別明細/.test(src) && /先物/.test(src)) return parseFutures(src, fileName);
+    const rows = src.split(/\r?\n/).filter((l) => l.trim()).map(splitLine);
     const hi = rows.findIndex((r) => r.includes("約定日") && r.some((c) => /銘柄コード|ティッカー|ファンド名/.test(c)));
     if (hi < 0) throw new Error("見出しの行(約定日・銘柄コード/ティッカー/ファンド名)が見つかりませんでした");
     const h = rows[hi];
     const col = (re) => h.findIndex((c) => re.test(c));
     const body = rows.slice(hi + 1).filter((r) => normDate(r[0]));
+    // 米国株の実現損益: ティッカーコード・実現損益[円](楽天の計算。為替込みの円建て)
+    if (col(/実現損益/) >= 0 && col(/ティッカー/) >= 0) {
+      const c = { d: col(/^約定日/), code: col(/ティッカー/), name: col(/銘柄名/), acct: col(/^口座/), side: col(/^取引$/), qty: col(/数量/), price: col(/売却\/決済単価/), avg: col(/平均取得価額/), pl: col(/実現損益/) };
+      const out = body.map((r) => ({ d: normDate(r[c.d]), code: (r[c.code] || "").trim(), name: r[c.name] || "", acct: r[c.acct] || "", credit: /埋/.test(r[c.side] || "") ? "信用" : "", side: r[c.side] || "", qty: n(r[c.qty]), price: n(r[c.price]), avg: n(r[c.avg]), pl: n(r[c.pl]), mkt: "US" })).filter((x) => x.code && x.d);
+      return finish("realizedUS", out);
+    }
     if (col(/実現損益/) >= 0) {
       const c = { d: col(/^約定日/), code: col(/銘柄コード/), name: col(/銘柄名/), acct: col(/^口座/), credit: col(/信用区分/), side: col(/^取引$/), qty: col(/数量/), price: col(/売却\/決済単価/), avg: col(/平均取得価額/), pl: col(/実現損益/) };
       if (c.side < 0) c.side = col(/取引/);
@@ -72,15 +80,34 @@
     // 投資信託の取引履歴: ファンド名・数量［口］・受渡金額[円]。買付・再投資・入庫 → 保有、解約・売却 → 実現損益(受渡金額 − 平均取得額)。
     // 分配金の再投資は、その日の受け取り(実現損益)としても数える
     if (col(/ファンド名/) >= 0) {
-      const c = { d: col(/^約定日/), name: col(/ファンド名/), acct: col(/^口座/), kind: col(/^取引$/), qty: col(/数量/), amount: col(/^受渡金額/) };
+      const c = { d: col(/^約定日/), name: col(/ファンド名/), acct: col(/^口座/), kind: col(/^取引$/), qty: col(/数量/), nav: col(/^単価/), amount: col(/^受渡金額/), cur: col(/決済通貨/) };
       const out = body.map((r) => {
         const kind = r[c.kind] || ""; const qty = n(r[c.qty]); const amtText = String(r[c.amount] ?? "").trim(); const amount = n(amtText);
         const known = amtText !== "" && amtText !== "-";
-        return { d: normDate(r[c.d]), code: `投信:${(r[c.name] || "").trim()}`, name: (r[c.name] || "").trim(), acct: r[c.acct] || "", kind: `投信${kind}`, side: kind, credit: "", qty, mkt: "FUND", price: qty && known ? amount / qty : 0, fees: 0, amount: known ? amount : null, odate: null, oprice: 0 };
+        const cur = String(r[c.cur] ?? "").trim();
+        return { d: normDate(r[c.d]), code: `投信:${(r[c.name] || "").trim()}`, name: (r[c.name] || "").trim(), acct: r[c.acct] || "", kind: `投信${kind}`, side: kind, credit: "", qty, mkt: "FUND", price: qty && known ? amount / qty : 0, fees: 0, amount: known ? amount : null, odate: null, oprice: 0, nav: n(r[c.nav]) || null, cur: cur && cur !== "円" ? cur : null };
       }).filter((x) => x.name && x.d && (x.qty > 0 || (x.amount || 0) > 0));
       return finish("funds", out);
     }
-    throw new Error("楽天証券の取引履歴(国内株式・米国株式・投資信託)または実現損益(国内株式)の CSV ではないようです");
+    throw new Error("楽天証券の取引履歴(国内株式・米国株式・投資信託)・実現損益(国内株式・米国株式)・先物の年間損益の CSV ではないようです");
+  }
+  // 先物・FX・CFD の「年間損益計算・確定申告サポート」CSV: 年の初めからの累計(商品ごと)だけで、日付ごとの内訳は無い。
+  // 読み込んだ日(ファイル名の YYYYMMDD、無ければ今日)の「年初来の累計」として残し、次に読み込んだ分との差をその日の損益にする
+  function parseFutures(src, fileName = "") {
+    const lines = src.split(/\r?\n/).filter((l) => l.trim()).map(splitLine);
+    const ym = src.match(/(\d{4})年[（(]/); const year = ym ? ym[1] : null;
+    const fm = String(fileName || "").match(/(20\d{2})(\d{2})(\d{2})/);
+    const today = new Date(); const pad = (x) => String(x).padStart(2, "0");
+    let d = fm ? `${fm[1]}-${fm[2]}-${fm[3]}` : `${today.getFullYear()}-${pad(today.getMonth() + 1)}-${pad(today.getDate())}`;
+    if (year && d.slice(0, 4) > year) d = `${year}-12-31`; // 過去の年の分は年末の値
+    const hi = lines.findIndex((r) => r.includes("商品区分") && r.some((c) => /所得金額/.test(c)));
+    if (!year || hi < 0) throw new Error("先物の年間損益 CSV の形(表示中条件の年・商品別明細)が読めませんでした");
+    const h = lines[hi]; const col = (re) => h.findIndex((c) => re.test(c));
+    const c = { cat: col(/商品区分/), kind: col(/^種類/), qty: col(/決済数量/), gross: col(/差金決済/), fee: col(/経費合計/), pl: col(/所得金額/) };
+    const items = lines.slice(hi + 1).filter((r) => r.length > Math.max(c.pl, c.kind) && r[c.kind]).map((r) => ({
+      code: `先物:${r[c.kind]}`, name: r[c.kind], cat: r[c.cat], qty: n(r[c.qty]), gross: n(r[c.gross]), fees: n(r[c.fee]), pl: n(r[c.pl]),
+    }));
+    return { type: "futures", rows: [{ d, year, items }], from: d, to: d };
   }
   function finish(type, rows) {
     const ds = rows.map((r) => r.d).sort();
@@ -88,21 +115,24 @@
   }
 
   // ---------- 保存(項目を配列にして容量を抑える) ----------
-  const T_KEYS = ["d", "code", "name", "acct", "kind", "side", "credit", "qty", "price", "fees", "amount", "odate", "oprice", "mkt", "fx", "usdPx", "usdFee"];
-  const R_KEYS = ["d", "code", "name", "acct", "credit", "side", "qty", "price", "avg", "pl"];
+  const T_KEYS = ["d", "code", "name", "acct", "kind", "side", "credit", "qty", "price", "fees", "amount", "odate", "oprice", "mkt", "fx", "usdPx", "usdFee", "nav", "cur"];
+  const R_KEYS = ["d", "code", "name", "acct", "credit", "side", "qty", "price", "avg", "pl", "mkt"];
+  const TYPES = ["trades", "realized", "us", "realizedUS", "funds", "futures"];
   const pack = (rows, keys) => rows.map((r) => keys.map((k) => r[k] ?? null));
-  const OPTIONAL = new Set(["mkt", "fx", "usdPx", "usdFee"]); // 米国株・投資信託だけが持つ項目(国内株では付けない)
+  const OPTIONAL = new Set(["mkt", "fx", "usdPx", "usdFee", "nav", "cur"]); // 米国株・投資信託だけが持つ項目(国内株では付けない)
+  const KEYS_OF = { trades: T_KEYS, realized: R_KEYS, us: T_KEYS, realizedUS: R_KEYS, funds: T_KEYS, futures: null }; // futures は行が少ないのでそのまま
   const unpack = (rows, keys) => (rows || []).map((a) => Object.fromEntries(keys.map((k, i) => [k, a[i] ?? null]).filter(([k, v]) => !(OPTIONAL.has(k) && v === null))));
   function load(store = root.localStorage) {
     try {
-      const v = JSON.parse(store.getItem(KEY) || "null"); if (!v) return { trades: null, realized: null, us: null, funds: null };
-      const f = (x, keys) => (x ? { ...x, rows: unpack(x.rows, keys) } : null);
-      return { trades: f(v.trades, T_KEYS), realized: f(v.realized, R_KEYS), us: f(v.us, T_KEYS), funds: f(v.funds, T_KEYS) };
-    } catch { return { trades: null, realized: null, us: null, funds: null }; }
+      const blank = Object.fromEntries(TYPES.map((t) => [t, null]));
+      const v = JSON.parse(store.getItem(KEY) || "null"); if (!v) return blank;
+      const f = (x, keys) => (x ? { ...x, rows: keys ? unpack(x.rows, keys) : x.rows } : null);
+      return Object.fromEntries(TYPES.map((t) => [t, f(v[t], KEYS_OF[t])]));
+    } catch { return Object.fromEntries(TYPES.map((t) => [t, null])); }
   }
   function save(data, store = root.localStorage) {
-    const f = (x, keys) => (x ? { ...x, rows: pack(x.rows, keys) } : null);
-    try { store.setItem(KEY, JSON.stringify({ trades: f(data.trades, T_KEYS), realized: f(data.realized, R_KEYS), us: f(data.us, T_KEYS), funds: f(data.funds, T_KEYS) })); return true; } catch { return false; }
+    const f = (x, keys) => (x ? { ...x, rows: keys ? pack(x.rows, keys) : x.rows } : null);
+    try { store.setItem(KEY, JSON.stringify(Object.fromEntries(TYPES.map((t) => [t, f(data[t], KEYS_OF[t])])))); return true; } catch { return false; }
   }
   // 新しい CSV を足す: 新しいファイルが含む期間(最初〜最後の約定日)はそのファイルの行で置き換え、期間の外の古い行は残す。
   // (同じ日・同じ値の約定が本当に2本あることもあるので、行の中身で重複を消すのではなく期間で置き換える)
@@ -140,7 +170,7 @@
   // 同じ日の中は「建て・買付」→「返済・売付・現引・現渡」の順(CSV の並び順に依存しない)
   const ORDER = { open: 0, buy: 0, reinvest: 0, transferIn: 0, close: 1, sell: 1, genbiki: 1, genwatashi: 1 };
 
-  function newBook() { return { margin: new Map(), cash: new Map(), unmatched: [], unknownCost: [] }; } // margin: code → [{dir, qty, cost, odate}], cash: code → {qty, cost(平均)}
+  function newBook() { return { margin: new Map(), cash: new Map(), unmatched: [], unknownCost: [], covered: [] }; } // margin: code → [{dir, qty, cost, odate}], cash: code → {qty, cost(平均)}
   function takeMargin(book, code, dir, qty, oprice, odate) {
     const L = book.margin.get(code) || []; let left = qty; let costSum = 0, got = 0;
     const score = (lot) => (lot.dir !== dir ? 9 : (odate && lot.odate === odate ? 0 : 2) + (oprice && Math.abs(lot.cost - oprice) <= Math.max(0.011, oprice * 1e-4) ? 0 : 1));
@@ -213,23 +243,77 @@
   }
   const sortTrades = (rows) => rows.map((t, i) => ({ t, i, o: ORDER[kindOf(t)] ?? 1 })).sort((a, b) => (a.t.d < b.t.d ? -1 : a.t.d > b.t.d ? 1 : a.o - b.o || a.i - b.i)).map((x) => x.t);
 
+  // ---------- 投資信託の基準価額 ----------
+  // 取引履歴の「単価」は約定日の基準価額(ふつうは1万口あたり)。1口あたりの円 = 単価 × 係数。
+  // 係数は 受渡金額 ÷ (口数 × 単価) の中央値で、10 の累乗(1万口あたりなら 1/10000)に近ければそれに丸める。
+  // 外貨建て(米ドル MMF など)は 受渡金額 ÷ 口数(為替込みの円)。手入力の基準価額 navs[code] = {d, nav} があれば足す。
+  // 積立の日は毎営業日の値が分かるが、売買の無い期間は直前の値のまま(評価損益が動かない)
+  function fundPrices(rows, navs = {}) {
+    const by = new Map();
+    (rows || []).forEach((t) => { if (t.mkt !== "FUND") return; if (!by.has(t.code)) by.set(t.code, []); by.get(t.code).push(t); });
+    const out = {};
+    by.forEach((L, code) => {
+      const ratios = L.filter((t) => !t.cur && t.nav > 0 && t.qty > 0 && t.amount > 0 && /買付|再投資|解約/.test(t.side)).map((t) => t.amount / (t.qty * t.nav)).sort((a, b) => a - b);
+      let k = ratios.length ? ratios[Math.floor(ratios.length / 2)] : null;
+      if (k) { const e = Math.round(Math.log10(k)); const p10 = e < 0 ? 1 / 10 ** -e : 10 ** e; if (Math.abs(k / p10 - 1) < 0.03) k = p10; }
+      const pts = new Map();
+      L.forEach((t) => {
+        const c = t.cur ? (t.qty > 0 && t.amount > 0 ? t.amount / t.qty : null) : (t.nav > 0 && k ? t.nav * k : null);
+        if (c > 0) pts.set(t.d, c);
+      });
+      const nv = navs[code]; let manual = null;
+      if (nv && Number(nv.nav) > 0 && nv.d && k && !L[0].cur) { pts.set(nv.d, Number(nv.nav) * k); manual = nv; }
+      const pr = [...pts.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1)).map(([d, c]) => ({ d, c }));
+      if (pr.length) out[code] = { rows: pr, splits: [], unit: k, foreign: !!L[0].cur, manual };
+    });
+    return out;
+  }
+
+  // ---------- 先物(年間損益 CSV の読み込みごとの差) ----------
+  // 年ごとに、最初に読み込んだ日の年初来の累計は「日付の分からない分」(base)。2回目からは前回との差をその日の実現損益にする
+  function futuresSteps(fut) {
+    const byYear = new Map();
+    (fut?.rows || []).forEach((s) => { if (!byYear.has(s.year)) byYear.set(s.year, []); byYear.get(s.year).push(s); });
+    const steps = [], years = [];
+    const tot = (s) => s.items.reduce((a, x) => a + x.pl, 0);
+    [...byYear.entries()].sort().forEach(([year, snaps]) => {
+      snaps.sort((a, b) => (a.d < b.d ? -1 : 1));
+      let prev = new Map(snaps[0].items.map((x) => [x.code, x]));
+      snaps.slice(1).forEach((sn) => {
+        sn.items.forEach((it) => { const diff = it.pl - (prev.get(it.code)?.pl || 0); if (Math.abs(diff) > 0.5) steps.push({ d: sn.d, code: it.code, name: it.name, pl: diff, qty: it.qty - (prev.get(it.code)?.qty || 0) }); });
+        prev = new Map(sn.items.map((x) => [x.code, x]));
+      });
+      const base = snaps[0], last = snaps.at(-1);
+      years.push({ year, base: { d: base.d, total: tot(base), items: base.items }, last: { d: last.d, total: tot(last), items: last.items }, dated: tot(last) - tot(base), snaps: snaps.length });
+    });
+    return { steps, years };
+  }
+
   // ---------- 日次の損益 ----------
   // data = {trades: {rows}, realized: {rows}}, prices = {code: priceSeries(...)}, opt = {exclude: Set(評価から外す銘柄), until: 最終日}
   // 返り値: { dates, total[], realized[], dU[], U[], long[], short[], byCode: Map(code → {realCum[], U[], ...}), names, missing, realizedFrom }
   function build(data, prices = {}, opt = {}) {
-    const trades = [...(data.trades?.rows || []), ...(data.us?.rows || []), ...(data.funds?.rows || [])], realizedRows = data.realized?.rows || [];
-    const useCsvRealized = realizedRows.length > 0;
-    // 国内株の実現損益 CSV の期間(この期間の国内株は CSV の値、期間の外と米国株・投資信託は取引履歴から計算)
-    const rFrom = data.realized?.from || realizedRows[0]?.d, rTo = data.realized?.to || realizedRows.at(-1)?.d;
-    const csvCovers = (t) => useCsvRealized && !t.mkt && t.d >= rFrom && t.d <= rTo;
-    const counted = useCsvRealized ? realizedRows.map((r) => ({ d: r.d, code: r.code, pl: r.pl })) : [];
+    const trades = [...(data.trades?.rows || []), ...(data.us?.rows || []), ...(data.funds?.rows || [])];
+    const rJP = data.realized?.rows || [], rUS = (data.realizedUS?.rows || []).map((r) => ({ ...r, mkt: "US" }));
+    const realizedRows = [...rJP, ...rUS];
+    const useCsvRealized = rJP.length > 0;
+    // 実現損益 CSV の期間(国内株・米国株それぞれ)。この期間はその CSV の値、期間の外と投資信託は取引履歴から計算
+    const span = (x, rows) => { if (!rows.length) return null; const ds = rows.map((r) => r.d).sort(); return [x?.from || ds[0], x?.to || ds.at(-1)]; };
+    const jpR = span(data.realized, rJP), usR = span(data.realizedUS, rUS);
+    const csvCovers = (t) => (!t.mkt && !!jpR && t.d >= jpR[0] && t.d <= jpR[1]) || (t.mkt === "US" && !!usR && t.d >= usR[0] && t.d <= usR[1]);
+    const counted = realizedRows.map((r) => ({ d: r.d, code: r.code, pl: r.pl }));
     const exclude = opt.exclude || new Set();
     const names = new Map(); [...trades, ...realizedRows].forEach((r) => { if (r.name && !names.has(r.code)) names.set(r.code, r.name); });
+    // 投資信託は取引履歴の単価から基準価額の系列を作って値洗いする(渡された prices が優先)
+    const fundPx = fundPrices(data.funds?.rows || [], opt.navs || {});
+    prices = { ...fundPx, ...prices };
+    const fut = futuresSteps(data.futures);
+    fut.steps.forEach((x) => { if (!names.has(x.code)) names.set(x.code, x.name); });
     const list = sortTrades(trades);
-    // 日付: 約定日 ∪ 実現損益の日 ∪ 持っていた銘柄の株価の日(最初の約定日から最終日まで)
-    const first = [list[0]?.d, realizedRows[0]?.d].filter(Boolean).sort()[0];
-    if (!first) return null;
-    const dateSet = new Set([...list.map((t) => t.d), ...realizedRows.map((r) => r.d)]);
+    // 日付: 約定日 ∪ 実現損益の日 ∪ 先物の読み込み日 ∪ 持っていた銘柄の株価の日(最初の約定日から最終日まで)
+    const first = [list[0]?.d, realizedRows.map((r) => r.d).sort()[0], fut.steps[0]?.d].filter(Boolean).sort()[0];
+    if (!first) return fut.years.length ? { dates: [], futures: fut.years } : null;
+    const dateSet = new Set([...list.map((t) => t.d), ...realizedRows.map((r) => r.d), ...fut.steps.map((x) => x.d)]);
     const lastTrade = [...dateSet].sort().at(-1);
     let until = opt.until || lastTrade;
     Object.values(prices).forEach((p) => { const last = p.rows.at(-1)?.d; if (!opt.until && last > until) until = last; });
@@ -238,7 +322,8 @@
 
     const realizedByDay = new Map(); // d → Map(code → pl)
     const addReal = (d, code, v) => { if (!realizedByDay.has(d)) realizedByDay.set(d, new Map()); const m = realizedByDay.get(d); m.set(code, (m.get(code) || 0) + v); };
-    if (useCsvRealized) realizedRows.forEach((r) => addReal(r.d, r.code, r.pl));
+    realizedRows.forEach((r) => addReal(r.d, r.code, r.pl));
+    fut.steps.forEach((x) => { addReal(x.d, x.code, x.pl); counted.push({ d: x.d, code: x.code, pl: x.pl }); });
 
     const book = newBook(); const pIdx = {}; // 銘柄ごとの株価の読み位置
     const codeState = new Map(); // code → {realCum, U, days: [{i, real, U}] は重いので配列で}
@@ -253,8 +338,9 @@
     dates.forEach((d, di) => {
       (splitsAt.get(d) || []).forEach(([code, r]) => applySplit(book, code, r));
       while (ti < list.length && list[ti].d <= d) {
-        const t = list[ti++]; const { rz, closed } = apply(book, t); cs(t.code); // 損益 0 の銘柄もランキングに出す
+        const t = list[ti++]; const nU = book.unmatched.length; const { rz, closed } = apply(book, t); cs(t.code); // 損益 0 の銘柄もランキングに出す
         if (!csvCovers(t)) { if (rz) addReal(t.d, t.code, rz); if (closed) counted.push({ d: t.d, code: t.code, pl: rz }); }
+        else if (book.unmatched.length > nU) { book.covered.push(...book.unmatched.splice(nU).map((u) => ({ ...u, d: t.d }))); } // 取得が履歴より前でも損益は実現損益 CSV の値
       }
       // 値洗い
       let U = 0, oL = 0, oS = 0; const uByCode = new Map();
@@ -283,11 +369,12 @@
     const open = [];
     const lastD = dates.at(-1);
     const lastPx = (code) => { const p = prices[code]; if (!p || !p.rows.length) return null; const r = p.rows.filter((x) => x.d <= lastD).at(-1); return r ? r.c * splitFactor(p.splits, lastD) : null; };
-    const mktOf = new Map(); trades.forEach((t) => { if (t.mkt) mktOf.set(t.code, t.mkt); });
+    const mktOf = new Map(); trades.forEach((t) => { if (t.mkt) mktOf.set(t.code, t.mkt); }); rUS.forEach((r) => mktOf.set(r.code, "US")); fut.steps.forEach((x) => mktOf.set(x.code, "FUT"));
     book.margin.forEach((L, code) => { [1, -1].forEach((dir) => { const ls = L.filter((x) => x.dir === dir); const q = ls.reduce((s, x) => s + x.qty, 0); if (q > 1e-9) open.push({ code, kind: `${mktOf.get(code) === "US" ? "米国株 " : ""}${dir > 0 ? "信用買" : "信用売"}`, qty: q, cost: ls.reduce((s, x) => s + x.qty * x.cost, 0) / q, price: lastPx(code), dir, mkt: mktOf.get(code) }); }); });
     book.cash.forEach((c, code) => { const mk = mktOf.get(code); if (c.qty > 1e-9) open.push({ code, kind: mk === "FUND" ? "投資信託" : mk === "US" ? "米国株(現物)" : "現物", qty: c.qty, cost: c.cost, price: lastPx(code), dir: 1, mkt: mk }); if (c.unknown > 1e-9) open.push({ code, kind: "取得額不明(入庫)", qty: c.unknown, cost: null, price: null, dir: 1, mkt: mk }); });
     open.forEach((o) => { o.pnl = o.price === null || o.cost === null ? null : (o.price - o.cost) * o.qty * o.dir; o.excluded = exclude.has(o.code); });
-    return { ...out, byCode: codeState, names, missing, open, counted, realizedFrom: useCsvRealized ? "csv" : "trades", realizedRange: useCsvRealized ? [rFrom, rTo] : null, tradeRows: list, unmatched: book.unmatched, unknownCost: book.unknownCost, mktOf };
+    const funds = new Map(Object.entries(fundPx).map(([c, p]) => [c, { unit: p.unit, foreign: p.foreign, last: p.rows.at(-1)?.d, lastNav: p.unit && !p.foreign ? p.rows.at(-1).c / p.unit : null, manual: p.manual }]));
+    return { ...out, byCode: codeState, names, missing, open, counted, realizedFrom: useCsvRealized ? "csv" : "trades", realizedRange: jpR, realizedRangeUS: usR, tradeRows: list, unmatched: book.unmatched, coveredUnmatched: book.covered, unknownCost: book.unknownCost, mktOf, funds, futures: fut.years };
   }
 
   // 期間 [a, b](dates の添字)の集計。mode: "all"(評価込み)| "realized"(実現のみ)
@@ -330,6 +417,6 @@
     return [...m.values()];
   }
 
-  const api = { KEY, decode, parse, merge, load, save, priceSeries, splitFactor, heldCodes, build, summarize, ranking, monthly, kindOf, dirOf };
+  const api = { KEY, TYPES, decode, parse, merge, load, save, priceSeries, splitFactor, heldCodes, fundPrices, futuresSteps, build, summarize, ranking, monthly, kindOf, dirOf };
   if (typeof module !== "undefined" && module.exports) module.exports = api; else root.SRPnl = api;
 })(typeof window !== "undefined" ? window : globalThis);

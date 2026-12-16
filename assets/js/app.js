@@ -3105,14 +3105,15 @@
   // 損益(楽天証券の取引履歴・実現損益の CSV → 銘柄別の損益ランキング・資産の推移・日々の損益)
   // CSV はこの端末の localStorage だけに置く(SRPnl.KEY)。計算は assets/js/pnl.js
   // =====================================================================
-  const PN_DEF = { range: "all", mode: "all", capital: 0, exclude: "", sort: "pnl", showAll: false, loadOpen: false };
+  const PN_DEF = { range: "all", mode: "all", capital: 0, exclude: "", sort: "pnl", showAll: false, loadOpen: false, navs: {} };
   const PN = Object.assign({}, PN_DEF, LS.get("stockrank-pnl-view", {}));
-  const savePn = () => LS.set("stockrank-pnl-view", { range: PN.range, mode: PN.mode, capital: PN.capital, exclude: PN.exclude, sort: PN.sort, showAll: PN.showAll, loadOpen: PN.loadOpen });
+  const savePn = () => LS.set("stockrank-pnl-view", { range: PN.range, mode: PN.mode, capital: PN.capital, exclude: PN.exclude, sort: PN.sort, showAll: PN.showAll, loadOpen: PN.loadOpen, navs: PN.navs });
   let pnlChart = null;
   const pnlState = { data: null, ver: 0, prices: {}, priceTried: new Set(), res: null, resKey: "" };
   const yen = (v, sign = true) => { const x = num(v); if (x === null) return "—"; const r = Math.round(x); return `${sign && r > 0 ? "+" : ""}${r.toLocaleString("ja-JP")}`; };
   const yenCell = (v) => `<span class="${cls(Math.round(num(v) ?? 0))}">${yen(v)}</span>`;
-  const PNL_TYPES = { trades: "国内株の取引履歴", realized: "国内株の実現損益", us: "米国株の取引履歴", funds: "投資信託の取引履歴" };
+  const PNL_TYPES = { trades: "国内株の取引履歴", realized: "国内株の実現損益", us: "米国株の取引履歴", realizedUS: "米国株の実現損益", funds: "投資信託の取引履歴", futures: "先物・FX の年間損益" };
+  const todayIso = () => { const t = new Date(); return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-${String(t.getDate()).padStart(2, "0")}`; };
   const pnlData = () => { if (!pnlState.data) pnlState.data = SRPnl.load(); return pnlState.data; };
   const pnlExclude = () => new Set(String(PN.exclude || "").split(/[\s,、]+/).map((s) => s.trim().toUpperCase()).filter((s) => /^[0-9][0-9A-Z]{3}$/.test(s)));
 
@@ -3120,10 +3121,10 @@
     const data = pnlData(); const msgs = [];
     for (const f of files) {
       try {
-        const p = SRPnl.parse(SRPnl.decode(await f.arrayBuffer()));
+        const p = SRPnl.parse(SRPnl.decode(await f.arrayBuffer()), f.name);
         if (!p.rows.length) { msgs.push(`${f.name}: 行がありません`); continue; }
         data[p.type] = SRPnl.merge(data[p.type], p, f.name);
-        msgs.push(`${PNL_TYPES[p.type]} ${p.rows.length}件(${p.from}〜${p.to})${data[p.type].replaced ? `・重なる期間の ${data[p.type].replaced}件を置き換え` : ""}`);
+        msgs.push(p.type === "futures" ? `${PNL_TYPES[p.type]}(${p.rows[0].year}年・${p.from} 時点の年初来 ${yen(p.rows[0].items.reduce((s2, x) => s2 + x.pl, 0))} 円)${data[p.type].replaced ? "・同じ日の分を置き換え" : ""}` : `${PNL_TYPES[p.type]} ${p.rows.length}件(${p.from}〜${p.to})${data[p.type].replaced ? `・重なる期間の ${data[p.type].replaced}件を置き換え` : ""}`);
       } catch (e) { msgs.push(`${f.name}: ${e.message}`); }
     }
     if (!SRPnl.save(data)) msgs.push("この端末に保存できませんでした(容量不足かプライベートモード)。このタブを閉じるまでは表示できます");
@@ -3154,15 +3155,15 @@
     const body = $("#pnlBody"); const data = pnlData();
     const has = (x) => !!(x && x.rows && x.rows.length);
     const fileRow = (type, label, x) => has(x)
-      ? `<tr><th>${label}</th><td>${fmt(x.rows.length)}件</td><td>${esc(x.from)} 〜 ${esc(x.to)}</td><td class="left">${esc((x.files || []).slice(-2).join("、"))}</td><td>${esc(String(x.loadedAt || "").slice(0, 16).replace("T", " "))}</td><td><button type="button" class="link" data-pnl-clear="${type}">消す</button></td></tr>`
+      ? `<tr><th>${label}</th><td>${type === "futures" ? `${fmt(x.rows.length)}回分` : `${fmt(x.rows.length)}件`}</td><td>${esc(x.from)} 〜 ${esc(x.to)}</td><td class="left">${esc((x.files || []).slice(-2).join("、"))}</td><td>${esc(String(x.loadedAt || "").slice(0, 16).replace("T", " "))}</td><td><button type="button" class="link" data-pnl-clear="${type}">消す</button></td></tr>`
       : `<tr><th>${label}</th><td colspan="4" class="left muted">まだ読み込んでいません</td><td></td></tr>`;
     const loader = `<section class="panel"><div class="row-head"><h3>CSV の読み込み</h3><small>この端末のブラウザだけに保存し、GitHub などには送りません</small><button type="button" class="link" data-pnl-loadtoggle>${PN.loadOpen || !has(data.trades) ? "たたむ" : "開く"}</button></div>
-      ${PN.loadOpen || !has(data.trades) ? `<label class="pnl-drop" data-pnl-drop><input type="file" accept=".csv,.txt" multiple data-pnl-file hidden><span><b>ここに CSV をドロップ</b>、またはクリックして選ぶ(2つ同時に選べます)</span><small>楽天証券の取引履歴(国内株式 tradehistory(JP)・米国株式 tradehistory(US)・投資信託 tradehistory(INVST))と実現損益(国内株式 realized_pl(JP))。まとめて選べます。種類は中身で自動判定。新しい CSV を足すと、そのファイルの期間だけ置き換え、期間の外の行は残します</small></label>` : ""}
+      ${PN.loadOpen || !has(data.trades) ? `<label class="pnl-drop" data-pnl-drop><input type="file" accept=".csv,.txt" multiple data-pnl-file hidden><span><b>ここに CSV をドロップ</b>、またはクリックして選ぶ(まとめて選べます)</span><small>楽天証券の取引履歴(国内株式 tradehistory(JP)・米国株式 tradehistory(US)・投資信託 tradehistory(INVST))、実現損益(国内株式 realized_pl(JP)・米国株式 realized_pl(US))、先物・FX の年間損益(FuturesFxTaxReturnYYYYMMDD)。種類は中身で自動判定。新しい CSV を足すと、そのファイルの期間だけ置き換え、期間の外の行は残します(先物の年間損益は読み込んだ日ごとに残し、前回との差をその日の損益にします)</small></label>` : ""}
       <div class="table-wrap"><table class="grid left"><thead><tr><th>種類</th><th>件数</th><th>期間</th><th>ファイル</th><th>読み込んだ日時</th><th></th></tr></thead><tbody>${Object.entries(PNL_TYPES).map(([k, l]) => fileRow(k, l, data[k])).join("")}</tbody></table></div>
       ${has(data.trades) ? `<div class="set-actions"><button type="button" class="btn" data-pnl-totrades>チャートに売買を表示する(売買記録に取り込む)</button></div>` : ""}</section>`;
     const hasAny = Object.keys(PNL_TYPES).some((k) => has(data[k]));
     if (!hasAny) {
-      body.innerHTML = loader + empty("CSV を読み込むと、銘柄別の損益ランキング・資産の推移・日々の損益を出します。取引履歴(建玉の値洗いに使う)と実現損益(証券会社が計算した確定損益)の両方があると正確です。");
+      body.innerHTML = loader + empty("CSV を読み込むと、銘柄別の損益ランキング・資産の推移・日々の損益を出します。取引履歴(建玉・投資信託の値洗いに使う)と実現損益(証券会社が計算した確定損益)の両方があると正確です。");
       bindPnl(body); return;
     }
     // 株価(引けで持ち越した銘柄だけ)
@@ -3176,10 +3177,11 @@
       pnlState.res = null;
       if (S.view !== "pnl") return;
     }
-    const key = `${pnlState.ver}|${[...exclude].join(",")}|${Object.keys(pnlState.prices).length}`;
-    if (!pnlState.res || pnlState.resKey !== key) { pnlState.res = SRPnl.build(data, pnlState.prices, { exclude }); pnlState.resKey = key; }
+    const navs = PN.navs || {};
+    const key = `${pnlState.ver}|${[...exclude].join(",")}|${Object.keys(pnlState.prices).length}|${JSON.stringify(navs)}`;
+    if (!pnlState.res || pnlState.resKey !== key) { pnlState.res = SRPnl.build(data, pnlState.prices, { exclude, navs }); pnlState.resKey = key; }
     const res = pnlState.res;
-    if (!res || !res.dates.length) { body.innerHTML = loader + empty("損益を計算できる行がありませんでした。"); bindPnl(body); return; }
+    if (!res || !res.dates.length) { body.innerHTML = loader + (res?.futures?.length ? pnlFuturesHtml(res) : "") + empty(res?.futures?.length ? "先物の年間損益だけでは日々の推移は出せません。株式・投資信託の CSV か、別の日にもう一度先物の年間損益を読み込むと、その間の差が日々の損益に入ります。" : "損益を計算できる行がありませんでした。"); bindPnl(body); return; }
     const mode = has(data.trades) || has(data.us) || has(data.funds) ? PN.mode : "realized";
     const { a, b } = pnlRangeIdx(res);
     const sm = SRPnl.summarize(res, a, b, mode);
@@ -3191,11 +3193,12 @@
     const winRate = sm.winDays + sm.loseDays ? sm.winDays / (sm.winDays + sm.loseDays) : null;
     const cards = `<div class="cards">
       <article><span>期間の損益(${mode === "realized" ? "実現" : "評価込み"})</span><strong class="${cls(sm.pnl)}">${yen(sm.pnl)}<small>円</small></strong><em>${esc(res.dates[a])} 〜 ${esc(res.dates[b])}</em></article>
-      <article><span>実現損益</span><strong class="${cls(sm.realized)}">${yen(sm.realized)}<small>円</small></strong><em>${res.realizedRange ? `国内株 ${esc(res.realizedRange[0])}〜${esc(res.realizedRange[1])} は実現損益 CSV の値、それ以外は取引履歴から計算` : "取引履歴から計算(国内株は実現損益 CSV を入れると証券会社の値)"}</em></article>
+      <article><span>実現損益</span><strong class="${cls(sm.realized)}">${yen(sm.realized)}<small>円</small></strong><em>${res.realizedRange || res.realizedRangeUS ? `${[res.realizedRange ? `国内株 ${esc(res.realizedRange[0])}〜${esc(res.realizedRange[1])}` : "", res.realizedRangeUS ? `米国株 ${esc(res.realizedRangeUS[0])}〜${esc(res.realizedRangeUS[1])}` : ""].filter(Boolean).join("・")} は実現損益 CSV の値、それ以外は取引履歴から計算` : "取引履歴から計算(実現損益 CSV を入れると証券会社の値)"}</em></article>
       ${mode === "realized" ? "" : `<article><span>評価損益の増減</span><strong class="${cls(sm.dU)}">${yen(sm.dU)}<small>円</small></strong><em>期末の含み損益 ${yen(sm.U)} 円</em></article>`}
       <article><span>勝ち日 / 負け日</span><strong>${sm.winDays}<small>勝</small> ${sm.loseDays}<small>敗</small></strong><em>日次の勝率 ${winRate === null ? "—" : `${(winRate * 100).toFixed(1)}%`}</em></article>
       <article><span>最大の利益 / 損失(1日)</span><strong><span class="up">${yen(sm.best)}</span></strong><em class="down">${yen(sm.worst)} 円</em></article>
-      <article><span>最大ドローダウン</span><strong class="down">${yen(sm.maxDD)}<small>円</small></strong><em>期間内の累計損益の山から谷まで</em></article></div>`;
+      <article><span>最大ドローダウン</span><strong class="down">${yen(sm.maxDD)}<small>円</small></strong><em>期間内の累計損益の山から谷まで</em></article>
+      ${(res.futures || []).slice(-1).map((y) => `<article><span>先物・FX(${esc(y.year)}年・年初来)</span><strong class="${cls(y.last.total)}">${yen(y.last.total)}<small>円</small></strong><em>${esc(y.last.d)} 時点(楽天の年間損益・手数料込み)。${y.snaps > 1 ? `グラフ・日々の損益に入るのは ${esc(y.base.d)} より後の差分 ${yen(y.dated)} 円だけ` : "日付の内訳が無いので、グラフ・日々の損益には入れていません"}</em></article>`).join("")}</div>`;
     // 銘柄別ランキング
     const rk = SRPnl.ranking(res, a, b, mode);
     const sorters = { pnl: (x, y) => y.pnl - x.pnl, loss: (x, y) => x.pnl - y.pnl, trades: (x, y) => y.trades - x.trades || y.pnl - x.pnl };
@@ -3203,10 +3206,10 @@
     const maxAbs = Math.max(1, ...rk.map((r) => Math.abs(r.pnl)));
     const shown = PN.showAll ? rk : rk.slice(0, 30);
     const totalWin = rk.filter((r) => r.pnl > 0).length;
-    const mktChip = (code) => { const m = res.mktOf?.get(code); return m === "US" ? ' <span class="chip">米国</span>' : m === "FUND" ? ' <span class="chip">投信</span>' : ""; };
+    const mktChip = (code) => { const m = res.mktOf?.get(code); return m === "US" ? ' <span class="chip">米国</span>' : m === "FUND" ? ' <span class="chip">投信</span>' : m === "FUT" ? ' <span class="chip">先物</span>' : ""; };
     const nameCell = (r) => {
       const m = res.mktOf?.get(r.code);
-      if (m === "FUND") return `${esc(r.name || r.code.replace(/^投信:/, ""))}${mktChip(r.code)}`;
+      if (m === "FUND" || m === "FUT") return `${esc(r.name || r.code.replace(/^(投信|先物):/, ""))}${mktChip(r.code)}`;
       const nm = S.byCode.get(r.code)?.name || r.name;
       return (S.byCode.has(r.code) ? `<button type="button" class="link" data-code="${esc(r.code)}"><b>${esc(r.code)}</b> ${esc(nm)}</button>` : `<b>${esc(r.code)}</b> ${esc(nm)}`) + mktChip(r.code);
     };
@@ -3219,31 +3222,51 @@
       <p class="foot">決済・勝率は実現損益 CSV の行(1回の返済・売却)ごと。約定は取引履歴の行数。</p></section>`;
     // 保有中
     const open = res.open.slice().sort((x, y) => (y.price ?? 0) * y.qty - (x.price ?? 0) * x.qty);
-    const openHtml = open.length ? `<section class="panel"><div class="row-head"><h3>保有中の建玉(${esc(res.dates.at(-1))} の終値で評価)</h3><small>取引履歴から作った建玉。CSV の最後の日より後の売買は入っていません。米国株・投資信託は時価が無いので評価額の欄は取得額(灰色)</small></div>
-      <div class="table-wrap"><table class="grid"><thead><tr><th>銘柄</th><th>種類</th><th>株数</th><th>平均取得単価</th><th>現在値</th><th>評価額</th><th>含み損益</th></tr></thead><tbody>${open.map((o) => `<tr class="${o.excluded ? "warm" : ""}"><th>${nameCell({ code: o.code, name: res.names.get(o.code) || "" })}${o.excluded ? ' <span class="chip">評価から外す</span>' : ""}</th><td>${esc(o.kind)}</td><td>${fmt(o.qty)}${o.mkt === "FUND" ? "口" : ""}</td><td>${o.cost === null ? "不明" : o.mkt === "FUND" ? `${fmt(o.cost * 10000)}<small>/1万口</small>` : fmtPrice(o.cost)}</td><td>${o.price === null ? (o.mkt ? "—" : "株価なし") : fmtPrice(o.price)}</td><td>${o.price === null ? (o.cost === null ? "—" : `<span class="muted" title="取得額">${fmt(o.cost * o.qty)}</span>`) : fmt(o.price * o.qty)}</td><td>${o.pnl === null ? "—" : yenCell(o.pnl)}</td></tr>`).join("")}</tbody></table></div></section>` : "";
+    // 投資信託: 単価は「基準価額」(ふつう1万口あたり)で見せる。売買の無い期間は直前の基準価額のままなので、手入力で今の値を足せる
+    const fundCells = (o) => {
+      const fi = res.funds?.get(o.code) || {}; const u = fi.unit;
+      if (!u || fi.foreign) return null;
+      const per = Math.round(1 / u); const unitLab = per === 1 ? "" : `<small>/${per === 10000 ? "1万" : fmt(per)}口</small>`;
+      const nav = o.price === null ? "—" : `${fmt(Math.round(o.price / u))}${unitLab}<br><small class="muted">${esc(fi.last || "")}${fi.manual ? "(手入力)" : "(約定の単価)"}</small>`;
+      const input = `<input type="number" min="0" step="1" class="pnl-nav" value="${fi.manual ? esc(fi.manual.nav) : ""}" placeholder="今の基準価額" title="売買の無い日の基準価額を入れると、その日(既定は今日)の値で評価します。空にすると消えます" data-pnl-nav="${esc(o.code)}">`;
+      return { cost: o.cost === null ? "不明" : `${fmt(Math.round(o.cost / u))}${unitLab}`, nav: `${nav}${input}` };
+    };
+    const openHtml = open.length ? `<section class="panel"><div class="row-head"><h3>保有中の建玉(${esc(res.dates.at(-1))} の終値で評価)</h3><small>取引履歴から作った建玉。CSV の最後の日より後の売買は入っていません。米国株は時価が無いので評価額の欄は取得額(灰色)。投資信託は取引履歴の単価(約定日の基準価額)で評価し、売買の無い日は直前の値のまま</small></div>
+      <div class="table-wrap"><table class="grid"><thead><tr><th>銘柄</th><th>種類</th><th>株数</th><th>平均取得単価</th><th>現在値</th><th>評価額</th><th>含み損益</th></tr></thead><tbody>${open.map((o) => { const fc = o.mkt === "FUND" ? fundCells(o) : null; return `<tr class="${o.excluded ? "warm" : ""}"><th>${nameCell({ code: o.code, name: res.names.get(o.code) || "" })}${o.excluded ? ' <span class="chip">評価から外す</span>' : ""}</th><td>${esc(o.kind)}</td><td>${fmt(Math.round(o.qty))}${o.mkt === "FUND" ? "口" : ""}</td><td>${fc ? fc.cost : o.cost === null ? "不明" : o.mkt === "FUND" ? fmtPrice(o.cost) : fmtPrice(o.cost)}</td><td>${fc ? fc.nav : o.price === null ? (o.mkt ? "—" : "株価なし") : fmtPrice(o.price)}</td><td>${o.price === null ? (o.cost === null ? "—" : `<span class="muted" title="取得額">${fmt(o.cost * o.qty)}</span>`) : fmt(Math.round(o.price * o.qty))}</td><td>${o.pnl === null ? "—" : yenCell(o.pnl)}</td></tr>`; }).join("")}</tbody></table></div></section>` : "";
     // 月別
     const months = SRPnl.monthly(res, a, b, mode).reverse();
     const mMax = Math.max(1, ...months.map((m) => Math.abs(m.pnl)));
     const monthHtml = `<section class="panel"><div class="row-head"><h3>月別の損益</h3></div><div class="table-wrap tall"><table class="grid pnl-rank"><thead><tr><th>月</th><th>損益(円)</th><th>うち実現</th>${mode === "realized" ? "" : "<th>評価の増減</th>"}<th>勝ち日</th><th>負け日</th></tr></thead><tbody>${months.map((m) => `<tr><th>${esc(m.month)}</th><td class="pnl-barcell"><span class="pnl-bar ${m.pnl >= 0 ? "pos" : "neg"}" style="width:${(Math.abs(m.pnl) / mMax * 100).toFixed(1)}%"></span><b class="${cls(Math.round(m.pnl))}">${yen(m.pnl)}</b></td><td>${yenCell(m.realized)}</td>${mode === "realized" ? "" : `<td>${yenCell(m.dU)}</td>`}<td>${m.win}</td><td>${m.lose}</td></tr>`).join("")}</tbody></table></div></section>`;
     // 注意
     const miss = [...res.missing.entries()].filter(([c]) => !res.mktOf?.get(c)).sort((x, y) => y[1] - x[1]);
-    const hasForeign = [...(res.mktOf?.values() || [])].length > 0;
+    const hasForeign = [...(res.mktOf?.values() || [])].some((m) => m === "US" || m === "FUND");
     const notes = `<section class="panel prose"><h3>計算のしかた</h3><ul>
       <li>日々の損益 = その日の実現損益 + (その日の引けの含み損益 − 前の営業日の引けの含み損益)。含み損益は、取引履歴から作った建玉(信用の買建・売建、現物)をその日の終値で評価します。同じ日の中は「建て・買付」を先に、「返済・売付・現引・現渡」を後に入れます。</li>
       <li>実現損益: 国内株は${res.realizedRange ? `${esc(res.realizedRange[0])}〜${esc(res.realizedRange[1])} を実現損益 CSV の値(楽天証券の計算。手数料・金利などを引いた後)、それより後は` : ""}取引履歴から計算(信用は受渡金額、現物は移動平均の取得単価)。${res.realizedRange && data.trades?.to > res.realizedRange[1] ? `<b>実現損益 CSV を ${esc(data.trades.to)} まで取り直して入れると、その期間も証券会社の値になります。</b>` : ""}</li>
-      ${hasForeign ? `<li>米国株は円建て(買いは約定日の為替で手数料込みの取得額、売りは受渡金額)。為替の損益も含みます。信用はドルの損益を決済日の為替で円にします。投資信託は解約・売却の受渡金額 − 平均取得額で、分配金の再投資はその日の受け取りとして数えます。どちらも時価が手元に無いので、持っている間の評価損益は出さず、売ったときに実現損益として入ります。</li>` : ""}
+      ${hasForeign ? `<li>米国株は円建て(為替の損益も含む)。${res.realizedRangeUS ? `${esc(res.realizedRangeUS[0])}〜${esc(res.realizedRangeUS[1])} は米国株の実現損益 CSV の値(楽天の計算)、それ以外は` : ""}取引履歴から計算(買いは約定日の為替で手数料込みの取得額、売りは受渡金額。信用はドルの損益を決済日の為替で円に)。米国株の時価は手元に無いので、持っている間の評価損益は出さず、売ったときに実現損益として入ります。</li>
+      <li>投資信託は、取引履歴の「単価」(約定日の基準価額)を1口あたりの円に直した値で毎日評価します(積立の日はその日の値、売買の無い日は直前の値のまま)。保有中の表で今の基準価額を手入力すると、その日の値で評価します。解約・売却は受渡金額 − 平均取得額、分配金の再投資はその日の受け取り(実現損益)として数えます。外貨建て(米ドル MMF など)は受渡金額 ÷ 口数(為替込み)。</li>` : ""}
+      ${res.futures?.length ? `<li>先物・FX は楽天の「年間損益計算・確定申告サポート」の CSV(年の初めからの累計・手数料込み)。日付ごとの内訳が無いので、その年に最初に読み込んだ分は日々の損益・グラフ・ランキングに入れず、上のカードと「先物・FX」の表だけに出します。別の日にもう一度読み込むと、前回からの差をその日(ファイル名の日付)の実現損益として入れます。</li>` : ""}
       ${res.unknownCost?.length ? `<li class="down">取得額が分からない入庫(旧NISA などからの移管)を売った分は損益に入れていません: ${res.unknownCost.map((u) => `${esc(res.names.get(u.code) || u.code)} ${esc(u.d)} 受渡 ${fmt(u.amount)} 円`).join("、")}</li>` : ""}
       <li>株価は stockAI(Future Sight)の日足(古い期間は週足)。分割調整済みの終値を当時の値に割り戻し、建玉も権利落ち日に株数を比率倍・単価を比率分の1にします。</li>
       <li>折れ線は${capital ? `元本 ${fmt(capital)} 円 + 最初からの累計損益(資産)` : "期間の初めを 0 とした累計損益。元本を入れると資産の推移になります"}。入出金・配当金・配当落調整金は CSV に無いので入りません。</li>
       ${miss.length ? `<li>stockAI に株価が無い国内株(${miss.length}銘柄)は、持ち越した日を取得単価で評価しています(その日の評価損益は 0、返済した日にまとめて実現損益に入る): ${miss.slice(0, 30).map(([c, n2]) => `${esc(c)} ${esc(res.names.get(c) || "")}(${n2}日)`).join("、")}${miss.length > 30 ? " ほか" : ""}</li>` : ""}
       ${res.unmatched.length ? `<li class="down">建玉と対応しない返済・売却が ${res.unmatched.length}件ありました(取引履歴の期間より前に建てた分など): ${res.unmatched.slice(0, 10).map((u) => `${esc(u.code)} ${esc(u.what)} ${fmt(u.qty)}株`).join("、")}</li>` : ""}
     </ul><div class="set-actions"><button type="button" class="btn" data-pnl-dailycsv>日々の損益を CSV で保存</button></div></section>`;
-    body.innerHTML = `${loader}${ctl}${cards}<section class="panel"><div class="row-head"><h3>${capital ? "資産の推移" : "累計損益の推移"}と日々の損益</h3><small>上: ${capital ? "資産(元本 + 累計損益)" : "累計損益"}${mode === "realized" ? "" : "・点線は実現損益だけの累計"} / 下: その日の損益</small></div><div class="pnl-legend" id="pnlLegend"></div><div id="pnlChart" class="pnl-chart"></div></section>${ranking}${openHtml}${monthHtml}${notes}`;
+    body.innerHTML = `${loader}${ctl}${cards}<section class="panel"><div class="row-head"><h3>${capital ? "資産の推移" : "累計損益の推移"}と日々の損益</h3><small>上: ${capital ? "資産(元本 + 累計損益)" : "累計損益"}${mode === "realized" ? "" : "・点線は実現損益だけの累計"} / 下: その日の損益</small></div><div class="pnl-legend" id="pnlLegend"></div><div id="pnlChart" class="pnl-chart"></div></section>${ranking}${openHtml}${pnlFuturesHtml(res)}${monthHtml}${notes}`;
     bindPnl(body);
     drawPnlChart(res, a, b, mode, capital);
     // CSV
     $$("[data-pnl-rankcsv]", body).forEach((x) => x.addEventListener("click", () => download(`pnl_ranking_${res.dates[a]}_${res.dates[b]}.csv`, [csvLine(["順位", "コード", "銘柄名", "損益", "実現損益", "評価の増減", "決済", "勝ち", "約定", "期末の含み損益"]), ...rk.map((r, i) => csvLine([i + 1, r.code, r.name, Math.round(r.pnl), Math.round(r.realized), Math.round(r.dU), r.closes, r.wins, r.trades, Math.round(r.U)]))].join("\n"))));
     $$("[data-pnl-dailycsv]", body).forEach((x) => x.addEventListener("click", () => { let cr = 0, ct = 0; download("pnl_daily.csv", [csvLine(["日付", "実現損益", "評価損益の増減", "日次損益", "実現損益の累計", "累計損益", "含み損益", "買い建玉の評価額", "売り建玉の評価額"]), ...res.dates.map((d, i) => { cr += res.realized[i]; ct += res.total[i]; return csvLine([d, Math.round(res.realized[i]), Math.round(res.dU[i]), Math.round(res.total[i]), Math.round(cr), Math.round(ct), Math.round(res.U[i]), Math.round(res.long[i]), Math.round(res.short[i])]); })].join("\n")); }));
+  }
+  // 先物・FX(楽天の年間損益)の表
+  function pnlFuturesHtml(res) {
+    return (res.futures || []).slice().reverse().map((y) => {
+      const items = y.last.items.filter((x) => x.qty || x.pl || x.gross || x.fees);
+      return `<section class="panel"><div class="row-head"><h3>先物・FX(${esc(y.year)}年の年間損益)</h3><small>${esc(y.last.d)} 時点の年初来(楽天の年間損益・確定申告サポート)。${y.snaps > 1 ? `${esc(y.base.d)} → ${esc(y.last.d)} の差 ${yen(y.dated)} 円は日々の損益に入っています` : "1回分だけなので日々の損益には入れていません(別の日に読み込むと、その差がその日に入ります)"}</small></div>
+      <div class="table-wrap"><table class="grid"><thead><tr><th>商品</th><th>種類</th><th>決済数量</th><th>差金決済の損益</th><th>手数料など</th><th>損益(手数料込み)</th></tr></thead><tbody>${items.map((x) => `<tr><td>${esc(x.cat)}</td><th>${esc(x.name)}</th><td>${x.qty ? fmt(x.qty) : "—"}</td><td>${yenCell(x.gross)}</td><td>${x.fees ? fmt(x.fees) : "—"}</td><td>${yenCell(x.pl)}</td></tr>`).join("") || `<tr><td colspan="6" class="muted">決済はありません</td></tr>`}
+      <tr><th colspan="5">合計</th><td><b>${yenCell(y.last.total)}</b></td></tr></tbody></table></div></section>`;
+    }).join("");
   }
   function bindPnl(body) {
     const re = () => { savePn(); renderPnl(); };
@@ -3254,7 +3277,7 @@
       z.addEventListener("drop", (e) => { e.preventDefault(); z.classList.remove("over"); const fs2 = [...(e.dataTransfer?.files || [])]; if (fs2.length) importPnlFiles(fs2); });
     });
     $$("[data-pnl-clear]", body).forEach((x) => x.addEventListener("click", () => {
-      const t = x.dataset.pnlClear; const label = t === "trades" ? "取引履歴" : "実現損益";
+      const t = x.dataset.pnlClear; const label = PNL_TYPES[t] || t;
       if (!confirm(`この端末に保存した${label}の CSV を消します。`)) return;
       const data = pnlData(); data[t] = null; SRPnl.save(data); pnlState.ver++; pnlState.res = null; renderPnl();
     }));
@@ -3270,6 +3293,11 @@
     $$("[data-pnl-showall]", body).forEach((x) => x.addEventListener("click", () => { PN.showAll = !PN.showAll; re(); }));
     $$("[data-pnl-capital]", body).forEach((x) => x.addEventListener("change", () => { PN.capital = Math.max(0, Number(x.value) || 0); re(); }));
     $$("[data-pnl-exclude]", body).forEach((x) => x.addEventListener("change", () => { PN.exclude = x.value; re(); }));
+    $$("[data-pnl-nav]", body).forEach((x) => x.addEventListener("change", () => {
+      const code = x.dataset.pnlNav; const v = Number(x.value); PN.navs = { ...(PN.navs || {}) };
+      if (v > 0) PN.navs[code] = { d: todayIso(), nav: v }; else delete PN.navs[code];
+      re();
+    }));
     $$("[data-code]", body).forEach((x) => x.addEventListener("click", () => goChart(x.dataset.code)));
   }
   function drawPnlChart(res, a, b, mode, capital) {
