@@ -1,10 +1,7 @@
 {
-  "updatedAt": "2026-12-13T19:55:00+09:00",
+  "updatedAt": "2026-12-20T19:55:00+09:00",
   "note": "Claude が毎週調べた予定(公式発表で確認すること)",
   "events": [
-    {"date": "2026-12-08", "kind": "macro", "title": "日本 7-9月期GDP 2次速報", "note": "8:50 公表", "source": "https://www.esri.cao.go.jp/jp/sna/kouhyou/kouhyou_top.html"},
-    {"date": "2026-12-10", "kind": "macro", "title": "米11月CPI", "note": "日本時間 22:30。12/9のFOMC直後で、利下げ・利上げ観測を左右", "source": "https://www.bls.gov/schedule/news_release/cpi.htm"},
-    {"date": "2026-12-10", "kind": "earnings", "title": "ブロードコム 8-10月期決算", "note": "米国時間9日引け後、説明会は日本時間 10日 7:00。AI向け半導体の需要を示し、日本の半導体株にも波及", "source": "https://investors.broadcom.com/news-releases/news-release-details/broadcom-inc-announce-fourth-quarter-and-fiscal-year-2026"},
     {"date": "2026-12-14", "kind": "macro", "title": "日銀短観(12月調査)", "note": "8:50 公表(日銀本店の公表予定で確認)。12/18の日銀会合の判断材料。全容は12/15", "source": "https://www.boj.or.jp/about/calendar/index.htm"},
     {"date": "2026-12-15", "kind": "macro", "title": "米11月PPI(生産者物価)", "note": "日本時間 22:30", "source": "https://www.bls.gov/schedule/2026/12_sched_list.htm"},
     {"date": "2026-12-15", "kind": "earnings", "title": "オラクル 9-11月期決算", "note": "米国時間14日引け後、説明会は日本時間 15日 7:00。AIクラウド受注と設備投資はデータセンター関連株に波及", "source": "https://www.morningstar.com/news/pr-newswire/20261207sf12731/oracle-sets-the-date-for-its-second-quarter-fiscal-year-2027-earnings-announcement"},
@@ -12,6 +9,7 @@
     {"date": "2026-12-17", "kind": "policy", "title": "ECB 理事会 結果", "note": "政策発表は日本時間 22:15、会見 22:45", "source": "https://www.ecb.europa.eu/press/calendars/mgcgc/html/index.en.html"},
     {"date": "2026-12-18", "kind": "macro", "title": "全国CPI(11月分)", "note": "8:30(19日を含む週の金曜公表の原則)。同日の日銀会合結果の前に発表", "source": "https://www.stat.go.jp/data/cpi/index.html"},
     {"date": "2026-12-18", "kind": "earnings", "title": "マイクロン 9-11月期決算", "note": "米国時間17日引け後、説明会は日本時間 18日 6:30。メモリー市況を示し、キオクシア・東エレクなど半導体株に波及", "source": "https://www.wallstreethorizon.com/micron-earnings-calendar"},
+    {"date": "2026-12-18", "kind": "claude", "title": "与党 2027年度税制改正大綱 決定", "note": "決定済み。EV新税、事業再編の税優遇など。防衛財源の法人増税は27年末までに検討。政府の閣議決定は今後", "source": "https://www.jiji.com/jc/article?k=2026121800779&g=eco"},
     {"date": "2026-12-23", "kind": "macro", "title": "米 7-9月期GDP確報・11月PCE", "note": "日本時間 22:30", "source": "https://www.bea.gov/news/schedule"},
     {"date": "2026-12-25", "kind": "claude", "title": "クリスマス(米市場休場)", "note": "NYSE・Nasdaq 休場。東証は通常取引だが海外勢不在で薄商い", "source": "https://www.nyse.com/trade/hours-calendars"},
     {"date": "2026-12-25", "kind": "claude", "title": "米市場 短縮取引(クリスマスイブ)", "note": "米国時間24日13:00(日本時間25日 3:00)で終了", "source": "https://www.nyse.com/trade/hours-calendars"},
@@ -22,6 +20,8 @@
     {"date": "2027-01-11", "kind": "claude", "title": "成人の日(東証休場)", "note": "9日からの3連休。米国市場は通常取引", "source": "https://www8.cao.go.jp/chosei/shukujitsu/gaiyou.html"},
     {"date": "2027-01-13", "kind": "macro", "title": "米12月CPI", "note": "日本時間 22:30", "source": "https://www.bls.gov/schedule/news_release/cpi.htm"},
     {"date": "2027-01-14", "kind": "earnings", "title": "ファーストリテイリング 1Q決算(9-11月)", "note": "日経平均への寄与度が最大の銘柄。前年は大引け後発表", "source": "https://www.fastretailing.com/jp/ir/calendar/"},
-    {"date": "2027-01-15", "kind": "macro", "title": "米12月小売売上高", "note": "日本時間 22:30。年末商戦の結果", "source": "https://www.census.gov/retail/release_schedule.html"}
+    {"date": "2027-01-15", "kind": "macro", "title": "米12月小売売上高", "note": "日本時間 22:30。年末商戦の結果", "source": "https://www.census.gov/retail/release_schedule.html"},
+    {"date": "2027-01-18", "kind": "claude", "title": "キング牧師記念日(米市場休場)", "note": "NYSE・Nasdaq 休場。東証は通常取引", "source": "https://www.nyse.com/trade/hours-calendars"},
+    {"date": "2027-01-22", "kind": "macro", "title": "全国CPI(12月分)", "note": "8:30(19日を含む週の金曜公表の原則)。同日の日銀会合結果の前に発表", "source": "https://www.stat.go.jp/data/cpi/index.html"}
   ]
 }
