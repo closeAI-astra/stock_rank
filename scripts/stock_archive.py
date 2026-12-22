@@ -611,6 +611,9 @@ def merge_margin(old: list[dict], new: list[dict]) -> list[dict]:
 # 本体
 # ---------------------------------------------------------------------------
 def main() -> int:
+    # 2026-12-22 停止: 株探は公式ヘルプ、IRBANK は利用規約(2026-11-30 施行)で自動取得を禁止している
+    print("停止中: 株探・IRBANK の自動取得は規約で禁止されているため取得しません(2026-12-22)")
+    return 0
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--source", choices=sorted(SOURCES), default="kabutan")
     ap.add_argument("--mode", choices=["weekly", "full"], default="weekly", help="株探: weekly=信用残の1ページ目・決算・トップ / full=大株主なども含めて全部・信用残の過去ページも")
